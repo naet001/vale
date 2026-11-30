@@ -28,7 +28,8 @@ shell commands — all from a small terminal UI.
   approval prompt.
 - **one conversation** — switching modes keeps the transcript and the model
   history.
-- **no streaming** — each turn is a single request/response exchange.
+- **no streaming** — responses arrive complete; a turn may make several
+  requests when tools are used.
 
 ## Quick start
 

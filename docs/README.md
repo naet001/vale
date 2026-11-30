@@ -1,7 +1,7 @@
 # vale documentation
 
 vale is a tiny interactive terminal agent written in V. It sends a conversation
-to an OpenAI-compatible `/v1/chat/completions` endpoint, lets the model call
+to an OpenAI-compatible `/chat/completions` endpoint, lets the model call
 three tools (`read`, `write`, `bash`), and shows the whole exchange in a small
 TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
