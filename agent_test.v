@@ -172,6 +172,34 @@ fn test_build_mode_offers_all_tools() {
 	assert state.tools[0] == ['read', 'write', 'bash']
 }
 
+fn test_plan_mode_refuses_write_even_if_model_requests_it() {
+	dir := agent_temp_dir('plan-gate')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'forbidden.txt')
+
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [
+			tool_reply('call_1', 'write', '{"path":"${path}","content":"nope"}'),
+			text_reply('I could not write in plan mode'),
+		]
+	}
+	mut agent := Agent{
+		cfg:     Config{
+			max_steps: 3
+		}
+		chatter: fake
+	}
+
+	result := agent.run_turn('write a file', .plan)
+	assert result.steps.len == 1
+	assert result.steps[0].result.contains('not available in plan mode')
+	assert !os.exists(path)
+}
+
 fn test_agent_rewrites_system_prompt_when_mode_changes() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{

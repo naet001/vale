@@ -93,7 +93,14 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 			}
 		}
 		for call in reply.tool_calls {
-			result := execute_tool(call)
+			result := if mode == .plan && call.function.name != 'read' {
+				ToolResult{
+					name:    call.function.name
+					content: 'error: tool ${call.function.name} is not available in plan mode'
+				}
+			} else {
+				execute_tool(call)
+			}
 			steps << TurnStep{
 				tool:   call.function.name
 				args:   call.function.arguments
