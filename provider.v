@@ -97,7 +97,7 @@ fn decode_chat_response(body string) !ChatMessage {
 	return resp.choices[0].message
 }
 
-fn (p Provider) chat(messages []ChatMessage, tools []ToolDef) !ChatMessage {
+fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef) !ChatMessage {
 	body := encode_chat_request(p.model, messages, tools)
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)
 	req.add_header(.authorization, 'Bearer ${p.api_key}')
