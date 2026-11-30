@@ -1,8 +1,8 @@
 # Modes
 
 vale has two modes. The current mode is shown in the header (`[PLAN]` or
-`[BUILD]`) and is switched with `Tab`. Terminals report Tab as `Ctrl+I`, so
-both spellings toggle the mode.
+`[BUILD]`) and at the start of the bottom status line. It is switched with
+`Tab`. Terminals report Tab as `Ctrl+I`, so both spellings toggle the mode.
 
 The mode affects two things: the system prompt sent to the model and the set of
 tools offered in the request. The transcript and the model history carry over

@@ -280,10 +280,11 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		g: 110
 		b: 110
 	})
+	status_mode := if app.mode == .plan { 'plan' } else { 'build' }
 	status := if app.busy {
-		'working…'
+		'${status_mode} · working…'
 	} else {
-		'enter send · tab mode · pgup/pgdn scroll · ctrl+c quit'
+		'${status_mode} · enter send · tab mode · pgup/pgdn scroll · ctrl+c quit'
 	}
 	ctx.draw_text(1, height - 1, status)
 	ctx.reset_color()

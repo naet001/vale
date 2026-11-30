@@ -15,7 +15,7 @@ shell commands — all from a small terminal UI.
 
 ────────────────────────────────────────────────────────
  > _
- enter send · tab mode · pgup/pgdn scroll · ctrl+c quit
+ build · enter send · tab mode · pgup/pgdn scroll · ctrl+c quit
 ```
 
 ## What it does
