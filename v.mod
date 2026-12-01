@@ -1,6 +1,6 @@
 Module {
 	name: 'vale'
-	description: 'a tiny interactive terminal agent'
+	description: 'a coding agent'
 	version: '0.0.0'
 	license: 'MIT'
 	dependencies: []

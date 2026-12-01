@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`vale` is a small interactive coding agent written in V with a bobatea TUI. All
+`vale` is a coding agent written in V with a bobatea TUI. All
 source is a single V module (`main`) in the repo root; there is no package split
 and no persistence. Detailed behavior docs live in `docs/`.
 

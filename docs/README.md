@@ -1,12 +1,12 @@
 # vale documentation
 
-vale is a tiny interactive terminal agent written in V. It sends a conversation
-to an OpenAI-compatible `/chat/completions` endpoint, lets the model call
-three tools (`read`, `write`, `bash`), and shows the whole exchange in a small
-TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
+vale is an interactive terminal coding agent written in V. It sends a
+conversation to an OpenAI-compatible `/chat/completions` endpoint, lets the
+model call three tools (`read`, `write`, `bash`), and shows the whole exchange
+in a TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
-The project deliberately stays small: one binary, one conversation, no
-streaming, no plugins. Configuration is an optional TOML file plus environment
+There is one binary and one conversation; responses are not streamed and there
+is no plugin system. Configuration is an optional TOML file plus environment
 variables.
 
 ## Guides

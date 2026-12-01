@@ -1,8 +1,8 @@
 # vale
 
-A tiny interactive coding agent in [V](https://vlang.io). It talks to any
-OpenAI-compatible chat completions API and can read files, write files, and run
-shell commands — all from a small terminal UI.
+A coding agent in [V](https://vlang.io). It talks to any OpenAI-compatible chat
+completions API and can read files, write files, and run shell commands from a
+terminal UI.
 
 ```
  vale  [BUILD] model: gpt-4o-mini

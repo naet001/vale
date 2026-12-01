@@ -16,7 +16,7 @@ fn main() {
 		transcript: [
 			Line{
 				kind: .info
-				text: 'vale — a tiny agent. Tab switches plan/build.'
+				text: 'vale — coding agent. Tab switches plan/build.'
 			},
 		]
 	}

@@ -1,6 +1,6 @@
 # Architecture
 
-vale is a single V module (`main`) split into a few small files. There is no
+vale is a single V module (`main`) split across a few files. There is no
 framework beyond bobatea, and no persistence: the conversation lives in memory
 for the lifetime of the process.
 
@@ -31,7 +31,7 @@ then applies environment variables field by field, then defaults. A missing file
 is not an error. See [configuration.md](configuration.md) for the precedence
 table.
 
-`AgentState` is a small heap-allocated wrapper around the mutable `Agent`. The
+`AgentState` is a heap-allocated wrapper around the mutable `Agent`. The
 TUI and the background turn command share it, so the message history survives
 across turns and across mode switches.
 
@@ -82,8 +82,8 @@ transcript only needs readable text.
 - an input line with a visible cursor,
 - a status/help line.
 
-The transcript is wrapped by rune count, not by word, which keeps the
-implementation tiny and predictable for code output.
+The transcript is wrapped by rune count, not by word, which keeps wrapping
+predictable for code output.
 
 ## HTTP layer
 
