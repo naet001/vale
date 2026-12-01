@@ -9,9 +9,9 @@ for the lifetime of the process.
 | File | Responsibility |
 | --- | --- |
 | `main.v` | Load configuration, create the shared agent, start the TUI |
-| `ui.v` | bobatea model: transcript, input editing, status bar, dispatching turns |
-| `agent.v` | Mode-aware conversation loop and tool execution |
-| `provider.v` | OpenAI-compatible HTTP client and wire types |
+| `ui.v` | bobatea model: transcript, input editing, spinner, steering, cancellation |
+| `agent.v` | Mode-aware conversation loop, tool execution, events, steering |
+| `provider.v` | OpenAI-compatible streaming HTTP client and wire types |
 | `tools.v` | `read`, `write`, `bash` implementations, schemas, and dispatch |
 | `config.v` | XDG TOML and environment parsing and validation |
 | `*_test.v` | Unit tests for each component |
@@ -40,26 +40,47 @@ across turns and across mode switches.
 The TUI never performs HTTP work on its update thread.
 
 1. The user presses `Enter`. `App.submit()` appends a `user` line to the visual
-   transcript, clears the input, sets `busy = true`, and returns a
-   `bobatea.cmd_fn(...)` command.
-2. bobatea runs that command on a background thread. It captures a mutable
+   transcript, clears the input, sets `busy = true`, and returns
+   `bobatea.batch(turn_cmd, tick_cmd)`.
+2. bobatea runs the turn command on a background thread. It captures a mutable
    pointer to `AgentState`, the input text, and the mode at submission time.
 3. `Agent.run_turn(input, mode)`:
-   - writes the mode-specific system prompt into `messages[0]` (creating it on
-     the first turn),
+   - resets the cancellation flag and writes the mode-specific system prompt
+     into `messages[0]` (creating it on the first turn),
    - appends the user message,
    - loops up to `VALE_MAX_STEPS` times:
-     - calls `Provider.chat(messages, tool_defs_for(mode))`,
-     - appends the assistant reply to the history,
-     - if there are no tool calls, returns the assistant text,
-     - otherwise executes each call and appends a `tool` message containing the
-       result and the matching `tool_call_id`.
-4. The command returns an `AgentReplyMsg`. bobatea delivers it to `App.update`.
-5. `App.handle_reply()` clears `busy`, appends the tool steps and the final
-   assistant text (or the error) to the transcript, and resets scrolling.
+     - returns early if the turn was cancelled,
+     - drains the steering queue into `messages` as `user` messages,
+     - emits `thinking` and calls
+       `Provider.chat(messages, tool_defs_for(mode), events, &cancel)`,
+     - the provider streams text deltas and assembles the assistant reply,
+     - appends the reply to the history,
+     - if there are no tool calls, returns the assistant text (or continues if a
+       steer arrived after the model finished),
+     - otherwise emits `tool_start`, executes each call, emits `tool_result`,
+       and appends a `tool` message containing the result and the matching
+       `tool_call_id`.
+4. Events are pushed into a bounded channel. A tick fires every 80 ms while
+   busy; `App.handle_tick()` advances the spinner, drains the channel, and
+   re-arms itself. `App.handle_reply()` drains once more before rendering any
+   fallback data.
+5. When the turn command finishes it returns an `AgentReplyMsg`. bobatea
+   delivers it to `App.update`; `handle_reply()` clears `busy` and appends the
+   final text, tool steps, or error only if the stream did not already render
+   them.
 
-Only one turn can run at a time: while `busy` is true, `Enter` and editing keys
-are ignored. Mode toggling still works, but it only affects the next turn.
+Only one turn can run at a time, but the TUI stays interactive. Editing,
+scrolling, mode toggling, and `Enter` remain live while `busy` is true:
+
+- `Enter` with text pushes onto the `SteerQueue` and renders the message
+  immediately. The running loop drains the queue before its next model request.
+- `Ctrl+C` with an empty input sets the shared `CancelToken`.
+- `Tab` changes the mode for the next turn only.
+
+Cancellation is cooperative. The turn checks the token between stream chunks,
+before requests, and before and after each tool. A tool that is already running
+is allowed to finish; `bash` is still capped at 30 seconds. Cancelling produces
+the `cancelled` result, which the UI renders as `turn cancelled`.
 
 ## Two kinds of history
 
@@ -79,18 +100,41 @@ transcript only needs readable text.
 - a header with the product name, the current mode, and the model,
 - horizontal rules,
 - a wrapped transcript window that follows the bottom unless scrolled,
-- an input line with a visible cursor,
-- a status/help line.
+- an input box that wraps, grows to 8 rows on tall terminals, and scrolls
+  internally after that,
+- a status line with a spinner and the current activity while a turn runs, or
+  the key help when idle.
 
 The transcript is wrapped by rune count, not by word, which keeps wrapping
-predictable for code output.
+predictable for code output. Scrolling up freezes the viewport; scrolling back
+to the bottom re-enables auto-follow. The cursor is positioned after all other
+drawing because bobatea flushes it without converting grid coordinates.
+
+Streaming text is appended to one assistant line until `text_end`; tool calls
+start a new line. If a server returns a buffered response, `AgentReplyMsg`
+supplies the fallback text and steps, and the UI skips anything that already
+arrived as an event.
 
 ## HTTP layer
 
-`Provider.chat` builds a JSON request with `model`, `messages`, and the mode's
-`tools`, POSTs it to `${base_url}/chat/completions`, and decodes the first
-choice. Non-200 responses are turned into an error string that includes the
-API's error message when one is present. Responses are not streamed.
+`Provider.chat` builds a JSON request with `model`, `messages`, `stream: true`,
+and the mode's `tools`, and POSTs it to `${base_url}/chat/completions`. The
+response is consumed through `http.Request.on_progress_body`, which receives
+SSE chunks as they arrive:
+
+- `delta.content` is emitted immediately as `text_delta`,
+- `delta.tool_calls` fragments are accumulated by index until the stream ends,
+- `[DONE]` (or the end of the body) finishes the reply.
+
+The SSE parser handles split chunks, CRLF, comments, multiple `data:` lines, and
+a final unterminated event. If the body contains no SSE events at all, the
+provider decodes it as a normal chat completion and emits one `text_delta` with
+the full content, so servers that ignore `stream: true` still work. Non-200
+responses become an error string that includes the API's error message when one
+is present.
+
+The client disables HTTP/2 and connection reuse for the streaming request,
+allows a two-minute read timeout, and caps copied progress at 1 MiB.
 
 ## Limits and failure handling
 
@@ -102,9 +146,22 @@ API's error message when one is present. Responses are not streamed.
 - Tool errors are returned to the model as normal tool result text, so the model
   can react to them instead of the process crashing.
 - Network and API errors abort the turn and appear as an error line.
+- The event channel holds 256 events; the UI drains it on every tick and again
+  when the turn finishes.
+- Cancellation returns a `cancelled` result instead of an error line.
 
-## Why no streaming?
+## Events, steering, and cancellation
 
-Streaming would complicate the provider, the message assembly, and the TUI for
-little benefit at this size. Each turn is a request followed by a response, and
-the status line shows `working…` while it runs.
+Three small shared primitives connect the background turn to the UI:
+
+| Primitive | Direction | Behavior |
+| --- | --- | --- |
+| `TurnEvent` channel | agent → UI | streaming text, tool start/result, thinking; drained by ticks |
+| `SteerQueue` | UI → agent | mutex-protected list drained before each request |
+| `CancelToken` | UI → agent/provider | mutex flag read by both sides; never consumed |
+
+`CancelToken` is a flag rather than a channel so reading it does not consume the
+signal and both the turn loop and the SSE callback can observe it. The
+`SteerQueue` is checked before every model request and again after a reply with
+no tool calls, so a message typed just as the model finishes triggers one more
+request instead of being lost.

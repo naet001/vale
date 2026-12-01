@@ -57,8 +57,9 @@ Switching does not reset anything:
   and offers that mode's tools.
 
 A turn that is already running keeps the mode it started with. If you press
-`Tab` while the status line says `working…`, the toggle applies to the next
-turn.
+`Tab` while the spinner is active, the toggle applies to the next turn. Steering
+messages typed during the turn are seen by that same turn, under its original
+mode.
 
 ## Prompt text
 

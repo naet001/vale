@@ -15,7 +15,7 @@ terminal UI.
 
 ────────────────────────────────────────────────────────
  > _
- build · enter send · tab mode · pgup/pgdn scroll · ctrl+c quit
+ build · enter send · ctrl+o newline · tab mode · pgup/pgdn · ctrl+d quit
 ```
 
 ## What it does
@@ -28,8 +28,12 @@ terminal UI.
   approval prompt.
 - **one conversation** — switching modes keeps the transcript and the model
   history.
-- **no streaming** — responses arrive complete; a turn may make several
-  requests when tools are used.
+- **streaming** — assistant text appears as it arrives, and tool calls show up
+  as they run instead of waiting for the whole turn.
+- **steering** — type and press `Enter` while a turn runs; the message is
+  injected before the next model request.
+- **cancellation** — `Ctrl+C` with an empty input cancels the turn after any
+  running tool finishes.
 
 ## Quick start
 
@@ -71,11 +75,14 @@ a missing file is fine. If the file contains an API key, restrict it with
 
 | Key | Action |
 | --- | --- |
-| `Enter` | send the current input |
+| `Enter` | send the input; while a turn runs, queue it as steering |
+| `Ctrl+O` | insert a newline (`Alt+Enter` too, where the terminal reports it) |
 | `Tab` | toggle plan/build mode |
 | `PgUp` / `PgDn` | scroll the transcript |
 | `Esc` | clear the input |
-| `Ctrl+C` | quit |
+| `Ctrl+C` | clear the input; with an empty input, cancel the running turn |
+| `Ctrl+D` | quit, but only when the input is empty |
+| `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows |
 
 ## Documentation
 

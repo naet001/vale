@@ -44,10 +44,10 @@ The suite is split by component:
 | File | Covers |
 | --- | --- |
 | `config_test.v` | XDG TOML and environment parsing and validation |
-| `provider_test.v` | Request encoding and response/error decoding |
-| `agent_test.v` | Turn loop, tool dispatch, mode gating, max steps |
+| `provider_test.v` | Request encoding, SSE parsing, stream assembly, error decoding |
+| `agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
 | `tools_test.v` | read/write/bash behavior, truncation, timeout |
-| `ui_test.v` | Input editing, mode toggle, reply rendering, wrapping |
+| `ui_test.v` | Input editing and layout, keys, tick/spinner, streaming rendering |
 | `main_test.v` | Quit key handling |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
@@ -69,10 +69,29 @@ tmux send-keys -t vale-test Tab
 tmux kill-session -t vale-test
 ```
 
-A small local HTTP server that returns a fixed chat completion is useful for
-checking the full loop without spending tokens. Point `VALE_BASE_URL` at it.
-To exercise tool calls, return an assistant message with `tool_calls` on the
-first request and a plain message on the second.
+A small local HTTP server is useful for checking the full loop without spending
+tokens. Point `VALE_BASE_URL` at it and return `text/event-stream` events:
+
+```
+data: {"choices":[{"index":0,"delta":{"content":"hello "}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"world"}}]}
+
+data: [DONE]
+```
+
+Write and flush each event with a short delay to watch the transcript update
+incrementally. To exercise tool calls, stream a `delta.tool_calls` fragment with
+`id`, `function.name`, and `function.arguments`, finish with
+`finish_reason: "tool_calls"`, then stream a plain message on the next request
+after the tool result is sent. A buffered non-SSE JSON response also works
+through the fallback path, so an existing mock server can stay as it is.
+
+With the app running in tmux, `send-keys` checks the interaction keys: `Enter`
+sends, `C-o` inserts a newline, `PageUp`/`PageDown` scroll, `C-c` clears a draft
+or cancels a running turn, and `C-d` quits when the input is empty. `Alt+Enter`
+is often indistinguishable from a bare Escape at the terminal level, which is
+why `Ctrl+O` is the documented newline key.
 
 To test the config file, put it at `$XDG_CONFIG_HOME/vale/config.toml` and
 launch with that `XDG_CONFIG_HOME`:

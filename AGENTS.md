@@ -28,13 +28,25 @@ and no persistence. Detailed behavior docs live in `docs/`.
 
 - `main.v` loads config, creates the shared `Agent`, and starts bobatea.
   `ui.v` owns the model/transcript/input, `agent.v` the turn loop and mode
-  gating, `provider.v` HTTP/JSON, `tools.v` tool implementations/schemas, and
+  gating, `provider.v` HTTP/SSE, `tools.v` tool implementations/schemas, and
   `config.v` XDG TOML + env.
-- Never block `App.update`/`handle_key`. `App.submit()` dispatches the whole turn
-  through `bobatea.cmd_fn`; HTTP and tool execution happen on the background
-  thread. UI tests call `handle_key`/`handle_reply` directly.
-- Keep new editing/submit keys behind the `busy` guard; mode toggling and
-  scrolling intentionally remain active during a turn.
+- Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
+  through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
+  execution happen on the background thread. The UI drains the bounded event
+  channel on every tick and again in `handle_reply`.
+- Editing, submit, scrolling, and mode toggling stay live while busy. `Enter`
+  with text during a turn pushes onto `SteerQueue`; do not reintroduce a `busy`
+  guard that drops keys.
+- Keep the turn's shared state in the existing primitives: a `TurnEvent`
+  channel for agent → UI updates, `SteerQueue` for UI → agent messages drained
+  before each request, and a mutex-based `CancelToken` checked between chunks
+  and around tools. A cancellation channel would consume the signal; the flag
+  is read by both the loop and the provider.
+- `provider.v` streams with `on_progress_body` and assembles `tool_calls`
+  fragments by index. Keep the buffered JSON fallback for servers that ignore
+  `stream: true`. The request uses `stream: true`, disables HTTP/2 and
+  connection reuse, allows a two-minute read timeout, and caps copied progress
+  at 1 MiB.
 - The two histories are deliberate: `Agent.messages` is structured and resent in
   full each request; `App.transcript` is display-only. `Agent.run_turn` rewrites
   `messages[0]` with the current mode's system prompt on every turn.

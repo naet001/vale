@@ -5,9 +5,9 @@ conversation to an OpenAI-compatible `/chat/completions` endpoint, lets the
 model call three tools (`read`, `write`, `bash`), and shows the whole exchange
 in a TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
-There is one binary and one conversation; responses are not streamed and there
-is no plugin system. Configuration is an optional TOML file plus environment
-variables.
+There is one binary and one conversation; responses stream as they arrive and
+there is no plugin system. Configuration is an optional TOML file plus
+environment variables.
 
 ## Guides
 
@@ -22,12 +22,13 @@ variables.
 ## The short version
 
 1. `main.v` loads configuration and starts the bobatea program.
-2. `ui.v` collects input, draws the transcript, and dispatches a turn in the
-   background.
+2. `ui.v` collects input, draws the streaming transcript, and dispatches a turn
+   in the background.
 3. `agent.v` owns the message history and loops: ask the model, execute any
    requested tools, send the results back, repeat until the model answers or
-   `VALE_MAX_STEPS` is reached.
-4. `provider.v` performs the HTTP request.
+   `VALE_MAX_STEPS` is reached. It also consumes steering messages and checks
+   for cancellation.
+4. `provider.v` performs the streaming HTTP request and assembles the reply.
 5. `tools.v` implements and describes the three tools.
 
 Read [architecture.md](architecture.md) next.
