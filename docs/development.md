@@ -43,7 +43,7 @@ The suite is split by component:
 
 | File | Covers |
 | --- | --- |
-| `config_test.v` | Environment parsing and validation |
+| `config_test.v` | XDG TOML and environment parsing and validation |
 | `provider_test.v` | Request encoding and response/error decoding |
 | `agent_test.v` | Turn loop, tool dispatch, mode gating, max steps |
 | `tools_test.v` | read/write/bash behavior, truncation, timeout |
@@ -51,8 +51,10 @@ The suite is split by component:
 | `main_test.v` | Quit key handling |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
-access or an API key. `v test .` compiles each test file separately, so the
-first run can take a while.
+access or an API key. Config tests pass explicit paths to `load_config_from()` or
+set `XDG_CONFIG_HOME` to a temporary directory, so they never read your real
+config. `v test .` compiles each test file separately, so the first run can take
+a while.
 
 ## Manual TUI checks
 
@@ -72,6 +74,15 @@ checking the full loop without spending tokens. Point `VALE_BASE_URL` at it.
 To exercise tool calls, return an assistant message with `tool_calls` on the
 first request and a plain message on the second.
 
+To test the config file, put it at `$XDG_CONFIG_HOME/vale/config.toml` and
+launch with that `XDG_CONFIG_HOME`:
+
+```sh
+mkdir -p /tmp/vale-config/vale
+$EDITOR /tmp/vale-config/vale/config.toml
+XDG_CONFIG_HOME=/tmp/vale-config ./vale
+```
+
 ## Project layout
 
 ```
@@ -81,7 +92,7 @@ first request and a plain message on the second.
 ├── agent.v         conversation loop and modes
 ├── provider.v      OpenAI-compatible client
 ├── tools.v         tool implementations and schemas
-├── config.v        environment configuration
+├── config.v        TOML and environment configuration
 ├── *_test.v        unit tests
 ├── docs/           documentation
 └── v.mod           module metadata

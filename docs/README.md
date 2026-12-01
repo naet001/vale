@@ -6,8 +6,8 @@ three tools (`read`, `write`, `bash`), and shows the whole exchange in a small
 TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
 The project deliberately stays small: one binary, one conversation, no
-streaming, no plugins, no configuration files. Everything is controlled by a
-handful of environment variables.
+streaming, no plugins. Configuration is an optional TOML file plus environment
+variables.
 
 ## Guides
 
@@ -16,7 +16,7 @@ handful of environment variables.
 | [architecture.md](architecture.md) | Components, the turn loop, and how the TUI runs a turn |
 | [tools.md](tools.md) | Tool behavior, schemas, limits, and failure handling |
 | [modes.md](modes.md) | Plan/build modes and the read-only guarantee |
-| [configuration.md](configuration.md) | Environment variables and provider setup |
+| [configuration.md](configuration.md) | TOML file, environment variables, and provider setup |
 | [development.md](development.md) | Build, test, layout, and manual TUI checks |
 
 ## The short version

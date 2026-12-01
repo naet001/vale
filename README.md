@@ -49,6 +49,24 @@ v -o vale .
 `VALE_API_KEY` falls back to `OPENAI_API_KEY`. Point `VALE_BASE_URL` at any
 OpenAI-compatible server; the default is `https://api.openai.com/v1`.
 
+## Configuration
+
+Instead of environment variables, put values in
+`$XDG_CONFIG_HOME/vale/config.toml` (usually `~/.config/vale/config.toml`):
+
+```toml
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+api_key = "sk-..."
+max_steps = 500
+```
+
+All file keys are optional; anything not set in the file falls back to the
+environment or a default. Environment variables override the file per field, and
+a missing file is fine. If the file contains an API key, restrict it with
+`chmod 600 ~/.config/vale/config.toml`. See
+[docs/configuration.md](docs/configuration.md) for the full precedence rules.
+
 ## Keys
 
 | Key | Action |
@@ -65,7 +83,7 @@ OpenAI-compatible server; the default is `https://api.openai.com/v1`.
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit together
 - [docs/tools.md](docs/tools.md) — the read, write and bash tools
 - [docs/modes.md](docs/modes.md) — plan and build modes
-- [docs/configuration.md](docs/configuration.md) — environment variables
+- [docs/configuration.md](docs/configuration.md) — TOML file and environment variables
 - [docs/development.md](docs/development.md) — building, testing, layout
 
 ## Safety

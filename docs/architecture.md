@@ -13,18 +13,23 @@ for the lifetime of the process.
 | `agent.v` | Mode-aware conversation loop and tool execution |
 | `provider.v` | OpenAI-compatible HTTP client and wire types |
 | `tools.v` | `read`, `write`, `bash` implementations, schemas, and dispatch |
-| `config.v` | Environment parsing and validation |
+| `config.v` | XDG TOML and environment parsing and validation |
 | `*_test.v` | Unit tests for each component |
 
 ## Startup
 
 ```
 main
- ├─ load_config()            env → Config
+ ├─ load_config()            XDG TOML + env → Config
  ├─ new_agent(cfg)           Config → Agent (owns history)
  ├─ App{ cfg, state, ... }   TUI model
  └─ bobatea.new_program(...) enter alternate screen and run
 ```
+
+`load_config()` reads the optional `$XDG_CONFIG_HOME/vale/config.toml` first,
+then applies environment variables field by field, then defaults. A missing file
+is not an error. See [configuration.md](configuration.md) for the precedence
+table.
 
 `AgentState` is a small heap-allocated wrapper around the mutable `Agent`. The
 TUI and the background turn command share it, so the message history survives
@@ -92,7 +97,8 @@ API's error message when one is present. Responses are not streamed.
 - Tool output is capped at 64 KiB with a truncation marker.
 - `bash` commands time out after 30 seconds when a `timeout` (or `gtimeout`)
   binary is available.
-- A turn stops with an error after `VALE_MAX_STEPS` model round trips.
+- A turn stops with an error after `VALE_MAX_STEPS` model round trips (default
+  500).
 - Tool errors are returned to the model as normal tool result text, so the model
   can react to them instead of the process crashing.
 - Network and API errors abort the turn and appear as an error line.

@@ -1,7 +1,51 @@
 # Configuration
 
-vale is configured entirely through environment variables, read once at
-startup. There is no configuration file.
+vale reads configuration from an optional TOML file and from environment
+variables. Both are read once at startup; later changes are ignored.
+
+## Config file
+
+Path:
+
+```
+${XDG_CONFIG_HOME:-$HOME/.config}/vale/config.toml
+```
+
+On most Linux systems that is `~/.config/vale/config.toml`.
+
+```toml
+model = "gpt-4o-mini"
+base_url = "https://api.openai.com/v1"
+api_key = "sk-..."
+max_steps = 500
+```
+
+All keys are optional. A missing file is normal: vale runs with environment
+variables and defaults. vale never creates or rewrites the file, and it does not
+look for a project-local config file.
+
+The file may contain an API key in plain text. Restrict it:
+
+```sh
+chmod 600 ~/.config/vale/config.toml
+```
+
+Using environment variables keeps the secret out of the file entirely.
+
+### File rules
+
+- Only the top-level keys `model`, `base_url`, `api_key`, and `max_steps` are
+  allowed. Any other key stops startup with an error, which catches typos.
+- A file that exists but cannot be parsed stops startup with the path and the
+  TOML error.
+- Types are handled by V's TOML decoder. There is no additional type-validation
+  layer, so use the obvious types: strings for the three string keys, an
+  integer for `max_steps`.
+- Values are literal. `${VAR}` expansion is not performed inside the file.
+- Empty strings count as unset and fall through to environment variables and
+  defaults.
+
+## Environment variables
 
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
@@ -9,23 +53,47 @@ startup. There is no configuration file.
 | `OPENAI_API_KEY` | fallback | — | Used when `VALE_API_KEY` is unset |
 | `VALE_MODEL` | yes | — | Model name sent in each request |
 | `VALE_BASE_URL` | no | `https://api.openai.com/v1` | Base URL of the API |
-| `VALE_MAX_STEPS` | no | `20` | Maximum model round trips per turn |
+| `VALE_MAX_STEPS` | no | `500` | Maximum model round trips per turn |
 
-\* At least one of `VALE_API_KEY` or `OPENAI_API_KEY` must be set and non-empty.
-Local servers often ignore the key, but vale still requires a placeholder.
+\* The API key may come from either environment variable or the file's
+`api_key`. At least one source must provide it. Local servers often ignore the
+key, but vale still requires a placeholder.
+
+An empty environment variable counts as unset.
+
+## Precedence
+
+Each setting is resolved independently:
+
+| Setting | First | Then | Then |
+| --- | --- | --- | --- |
+| `api_key` | `VALE_API_KEY` | `OPENAI_API_KEY` | file `api_key` |
+| `model` | `VALE_MODEL` | file `model` | error |
+| `base_url` | `VALE_BASE_URL` | file `base_url` | built-in default |
+| `max_steps` | `VALE_MAX_STEPS` | file `max_steps` | `500` |
+
+So the file can hold your usual defaults while a single run overrides them:
+
+```sh
+VALE_MODEL=gpt-4o ./vale
+```
 
 ## Validation
 
 Startup fails with a one-line error and exit code 1 when:
 
-- no API key is set,
-- `VALE_MODEL` is empty,
+- no API key is available from the environment or the file,
+- no model is available from the environment or the file,
+- an unknown key appears in the config file,
+- the config file is malformed,
 - `VALE_MAX_STEPS` is not a number,
-- `VALE_MAX_STEPS` is less than 1.
+- the resolved `max_steps` is less than 1.
 
-Trailing slashes are stripped from `VALE_BASE_URL`.
+Trailing slashes are stripped from `base_url`.
 
 ## OpenAI
+
+Using environment variables:
 
 ```sh
 export VALE_API_KEY=sk-...
@@ -33,10 +101,12 @@ export VALE_MODEL=gpt-4o-mini
 ./vale
 ```
 
+Or put the same values in `~/.config/vale/config.toml`.
+
 ## Other OpenAI-compatible servers
 
-Point `VALE_BASE_URL` at the server's `/v1` root. The endpoint vale calls is
-`${VALE_BASE_URL}/chat/completions`.
+Point `base_url` (or `VALE_BASE_URL`) at the server's `/v1` root. The endpoint
+vale calls is `${base_url}/chat/completions`.
 
 ```sh
 export VALE_BASE_URL=http://localhost:11434/v1
@@ -59,13 +129,15 @@ vale's read/write/bash loop.
 One step is one request to the model. A step that requests tools is followed by
 another step that sends the results back. The limit prevents runaway loops.
 
-- Low values (for example `4`) make vale stop quickly on multi-file tasks.
-- The default `20` is enough for small edits and test runs.
-- When the limit is reached, the turn ends with
-  `stopped after N steps` and any completed tool steps are still shown.
+- The default is `500`.
+- Lower it for cost control, for example `VALE_MAX_STEPS=20` or
+  `max_steps = 20` in the file.
+- When the limit is reached, the turn ends with `stopped after N steps` and any
+  completed tool steps are still shown.
 
 ## Conversation state
 
-Nothing is written to disk. The conversation, transcript, and mode reset when
-vale exits. Starting vale in a different directory changes the working
-directory for relative paths and shell commands, but not any stored state.
+vale never writes the conversation, transcript, or config to disk. They live in
+memory and reset when vale exits. Starting vale in a different directory changes
+the working directory for relative paths and shell commands, but not any stored
+state.
