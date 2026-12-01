@@ -28,6 +28,17 @@ fn test_encode_chat_request_includes_tools() {
 	assert body.contains('"type":"function"')
 	assert body.contains('"name":"read"')
 	assert body.contains('"required":["path"]')
+	assert !body.contains('"stream"')
+}
+
+fn test_encode_stream_chat_request_asks_for_streaming() {
+	body := encode_stream_chat_request('test-model', [
+		ChatMessage{
+			role:    'user'
+			content: 'hi'
+		},
+	], [])
+	assert body.contains('"stream":true')
 }
 
 fn test_decode_chat_response_reads_text() {
@@ -60,4 +71,97 @@ fn test_decode_chat_response_rejects_empty_choices() {
 		return
 	}
 	assert false, 'expected decode_chat_response to fail without choices'
+}
+
+fn test_sse_parser_handles_split_chunks() {
+	mut parser := SseParser{}
+	assert parser.feed('data: {"a":1}') == []string{}
+	assert parser.feed('\n\ndata: [DONE]\n\n') == ['{"a":1}', '[DONE]']
+}
+
+fn test_sse_parser_handles_crlf_and_comments() {
+	mut parser := SseParser{}
+	events := parser.feed(': keepalive\r\n\r\ndata: one\r\ndata: two\r\n\r\n')
+	assert events == ['one\ntwo']
+}
+
+fn test_sse_parser_finishes_unterminated_event() {
+	mut parser := SseParser{}
+	assert parser.feed('data: tail') == []string{}
+	assert parser.finish() == ['tail']
+}
+
+fn drain_text(events chan TurnEvent) string {
+	mut text := ''
+	for {
+		mut event := TurnEvent{}
+		if events.try_pop(mut event) != .success {
+			break
+		}
+		text += event.text
+	}
+	return text
+}
+
+fn test_stream_state_accumulates_text_and_tool_fragments() {
+	events := chan TurnEvent{cap: 16}
+	mut cancel := new_cancel_token()
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"content":"hel"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"content":"lo"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{\\"pa"}}]}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"th\\":\\"main.v\\"}"}}]}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	assert drain_text(events) == 'hello'
+	msg := state.message()
+	assert msg.role == 'assistant'
+	assert msg.content == 'hello'
+	assert msg.tool_calls.len == 1
+	assert msg.tool_calls[0].id == 'call_1'
+	assert msg.tool_calls[0].function.name == 'read'
+	assert msg.tool_calls[0].function.arguments == '{"path":"main.v"}'
+}
+
+fn test_stream_state_marks_done() {
+	events := chan TurnEvent{cap: 4}
+	mut cancel := new_cancel_token()
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('[DONE]') or {
+		assert false, err.msg()
+		return
+	}
+	assert state.done
+	assert state.saw_event
+}
+
+fn test_stream_state_stops_when_cancelled() {
+	mut cancel := new_cancel_token()
+	cancel.cancel()
+	events := chan TurnEvent{cap: 4}
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('{"choices":[]}') or {
+		assert err.msg().contains('cancelled')
+		return
+	}
+	assert false, 'expected the cancelled stream to stop'
 }

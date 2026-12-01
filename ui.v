@@ -1,6 +1,13 @@
 module main
 
 import bobatea
+import time
+
+const input_max_rows = 8
+const spinner_frames = ['|', '/', '-', '\\']
+const tick_interval = 80 * time.millisecond
+const fallback_width = 80
+const fallback_height = 24
 
 enum LineKind {
 	user
@@ -12,6 +19,7 @@ enum LineKind {
 }
 
 struct Line {
+mut:
 	kind LineKind
 	text string
 }
@@ -24,17 +32,35 @@ mut:
 struct App {
 	cfg Config
 mut:
-	state      &AgentState = unsafe { nil }
-	mode       Mode        = .build
-	transcript []Line
-	input      []rune
-	cursor     int
-	busy       bool
-	scroll     int
+	state         &AgentState = unsafe { nil }
+	mode          Mode        = .build
+	transcript    []Line
+	input         []rune
+	cursor        int
+	busy          bool
+	follow        bool = true
+	scroll_pos    int
+	spinner       int
+	activity      string
+	stream_line   int = -1
+	streamed_text string
+	turn_tools    int
+	win_width     int
+	win_height    int
 }
 
 struct AgentReplyMsg {
 	result TurnResult
+}
+
+struct TickMsg {}
+
+fn tick_cmd() bobatea.Cmd {
+	return bobatea.tick(tick_interval, tick_message)
+}
+
+fn tick_message(_ time.Time) bobatea.Msg {
+	return TickMsg{}
 }
 
 fn copy_app(app App) App {
@@ -50,7 +76,9 @@ fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	if msg is bobatea.KeyMsg {
 		cmd = app.handle_key(msg)
 	} else if msg is AgentReplyMsg {
-		app.handle_reply(msg)
+		cmd = app.handle_reply(msg)
+	} else if msg is TickMsg {
+		cmd = app.handle_tick()
 	}
 	return copy_app(app), cmd
 }
@@ -58,8 +86,20 @@ fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	key := msg.string()
 	match key {
+		'ctrl+d' {
+			if app.input.len == 0 {
+				return bobatea.quit()
+			}
+			return bobatea.no_cmd
+		}
 		'ctrl+c' {
-			return bobatea.quit()
+			if app.input.len > 0 {
+				app.clear_input()
+			} else if app.busy && app.state != unsafe { nil } {
+				app.state.agent.cancel_turn()
+				app.activity = 'cancelling…'
+			}
+			return bobatea.no_cmd
 		}
 		'tab', 'ctrl+i' {
 			// Terminals send tab as ctrl+i; bobatea reports it either way.
@@ -67,24 +107,22 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			return bobatea.no_cmd
 		}
 		'page_up' {
-			app.scroll += 10
+			app.scroll_up()
 			return bobatea.no_cmd
 		}
 		'page_down' {
-			if app.scroll >= 10 {
-				app.scroll -= 10
-			} else {
-				app.scroll = 0
-			}
+			app.scroll_down()
 			return bobatea.no_cmd
 		}
 		else {}
 	}
 
-	if app.busy {
-		return bobatea.no_cmd
-	}
+	// Editing stays live while a turn runs, so the user can type a steer or a
+	// follow-up without waiting for the model to finish.
 	match key {
+		'ctrl+o', 'alt+enter' {
+			app.insert_runes([`\n`])
+		}
 		'enter' {
 			return app.submit()
 		}
@@ -109,15 +147,22 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 				app.cursor++
 			}
 		}
+		'up' {
+			app.move_cursor_vertical(-1)
+		}
+		'down' {
+			app.move_cursor_vertical(1)
+		}
 		'home' {
-			app.cursor = 0
+			layout := app.input_layout()
+			app.cursor = layout.starts[layout.cursor_row]
 		}
 		'end' {
-			app.cursor = app.input.len
+			layout := app.input_layout()
+			app.cursor = layout.ends[layout.cursor_row]
 		}
 		'escape' {
-			app.input = []rune{}
-			app.cursor = 0
+			app.clear_input()
 		}
 		else {
 			if msg.k_type == .runes {
@@ -138,59 +183,355 @@ fn (mut app App) insert_runes(runes []rune) {
 	app.cursor += runes.len
 }
 
+fn (mut app App) clear_input() {
+	app.input = []rune{}
+	app.cursor = 0
+}
+
+fn (mut app App) move_cursor_vertical(delta int) {
+	layout := app.input_layout()
+	target := layout.cursor_row + delta
+	if target < 0 || target >= layout.rows.len {
+		return
+	}
+	width := layout.ends[target] - layout.starts[target]
+	mut col := layout.cursor_col
+	if col > width {
+		col = width
+	}
+	app.cursor = layout.starts[target] + col
+}
+
 fn (mut app App) submit() bobatea.Cmd {
 	text := app.input.string().trim_space()
 	if text == '' {
 		return bobatea.no_cmd
 	}
-	app.transcript << Line{
-		kind: .user
-		text: text
+	if app.busy {
+		if app.state == unsafe { nil } {
+			return bobatea.no_cmd
+		}
+		app.state.agent.add_steer(text)
+		app.transcript << Line{
+			kind: .user
+			text: text
+		}
+		app.clear_input()
+		app.follow = true
+		return bobatea.no_cmd
 	}
-	app.input = []rune{}
-	app.cursor = 0
+	return app.start_turn(text)
+}
+
+fn (mut app App) start_turn(text string) bobatea.Cmd {
+	if app.state == unsafe { nil } {
+		return bobatea.no_cmd
+	}
+	if text != '' {
+		app.transcript << Line{
+			kind: .user
+			text: text
+		}
+	}
+	app.clear_input()
 	app.busy = true
-	app.scroll = 0
+	app.follow = true
+	app.scroll_pos = 0
+	app.spinner = 0
+	app.activity = 'thinking…'
+	app.stream_line = -1
+	app.streamed_text = ''
+	app.turn_tools = 0
 	mut state := app.state
-	input := text
 	mode := app.mode
-	return bobatea.cmd_fn(fn [mut state, input, mode] () bobatea.Msg {
-		result := state.agent.run_turn(input, mode)
+	turn := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
+		result := state.agent.run_turn(text, mode)
 		return AgentReplyMsg{
 			result: result
 		}
 	})
+	return bobatea.batch(turn, tick_cmd())
 }
 
-fn (mut app App) handle_reply(msg AgentReplyMsg) {
-	app.busy = false
-	app.scroll = 0
-	for step in msg.result.steps {
-		app.transcript << Line{
-			kind: .tool
-			text: '${step.tool} ${step.args}'
+fn (mut app App) handle_tick() bobatea.Cmd {
+	app.spinner = (app.spinner + 1) % spinner_frames.len
+	app.drain_events()
+	if app.busy {
+		return tick_cmd()
+	}
+	app.activity = ''
+	return bobatea.no_cmd
+}
+
+fn (mut app App) drain_events() {
+	if app.state == unsafe { nil } {
+		return
+	}
+	for {
+		event := app.state.agent.try_event() or { break }
+		app.handle_turn_event(event)
+	}
+}
+
+fn (mut app App) handle_turn_event(event TurnEvent) {
+	match event.kind {
+		.thinking {
+			app.activity = 'thinking…'
 		}
-		app.transcript << Line{
-			kind: .tool_output
-			text: step.result
+		.text_delta {
+			if event.text == '' {
+				return
+			}
+			app.streamed_text += event.text
+			if app.stream_line < 0 {
+				app.transcript << Line{
+					kind: .assistant
+					text: event.text
+				}
+				app.stream_line = app.transcript.len - 1
+			} else {
+				mut line := app.transcript[app.stream_line]
+				line.text += event.text
+				app.transcript[app.stream_line] = line
+			}
+			app.activity = 'writing…'
+		}
+		.text_end {
+			app.stream_line = -1
+		}
+		.tool_start {
+			app.stream_line = -1
+			app.activity = 'running ${event.tool}…'
+			app.transcript << Line{
+				kind: .tool
+				text: format_tool_call(event.tool, event.args)
+			}
+			app.turn_tools++
+		}
+		.tool_result {
+			text := if event.result == '' { '(no output)' } else { event.result }
+			app.transcript << Line{
+				kind: .tool_output
+				text: text
+			}
+			app.activity = 'thinking…'
 		}
 	}
+}
+
+fn format_tool_call(tool string, args string) string {
+	if args == '' {
+		return tool
+	}
+	return '${tool} ${args}'
+}
+
+fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
+	app.drain_events()
+	app.busy = false
+	app.activity = ''
+	app.stream_line = -1
 	if msg.result.error != '' {
-		app.transcript << Line{
-			kind: .error
-			text: msg.result.error
+		if app.state != unsafe { nil } {
+			app.state.agent.clear_steers()
+		}
+		if msg.result.error == 'cancelled' {
+			app.transcript << Line{
+				kind: .info
+				text: 'turn cancelled'
+			}
+		} else {
+			app.transcript << Line{
+				kind: .error
+				text: msg.result.error
+			}
 		}
 	} else {
-		app.transcript << Line{
-			kind: .assistant
-			text: msg.result.text
+		if app.turn_tools == 0 && msg.result.steps.len > 0 {
+			for step in msg.result.steps {
+				app.transcript << Line{
+					kind: .tool
+					text: format_tool_call(step.tool, step.args)
+				}
+				app.transcript << Line{
+					kind: .tool_output
+					text: step.result
+				}
+				app.turn_tools++
+			}
+		}
+		if msg.result.text != '' && app.streamed_text == '' {
+			app.transcript << Line{
+				kind: .assistant
+				text: msg.result.text
+			}
 		}
 	}
+	app.streamed_text = ''
+	app.turn_tools = 0
+	if app.state != unsafe { nil } && msg.result.error == '' && app.state.agent.has_steers() {
+		return app.start_turn('')
+	}
+	return bobatea.no_cmd
+}
+
+fn (app App) term_width() int {
+	if app.win_width > 0 {
+		return app.win_width
+	}
+	return fallback_width
+}
+
+fn (app App) term_height() int {
+	if app.win_height > 0 {
+		return app.win_height
+	}
+	return fallback_height
+}
+
+fn (app App) input_width() int {
+	width := app.term_width() - 4
+	return if width < 1 { 1 } else { width }
+}
+
+fn (app App) input_layout() InputLayout {
+	return input_layout(app.input, app.cursor, app.input_width())
+}
+
+fn (app App) input_row_count() int {
+	layout := app.input_layout()
+	rows := if layout.rows.len < 1 { 1 } else { layout.rows.len }
+	limit := app.input_limit()
+	return if rows > limit { limit } else { rows }
+}
+
+fn (app App) input_limit() int {
+	limit := app.term_height() - 4
+	if limit < 1 {
+		return 1
+	}
+	return if limit > input_max_rows { input_max_rows } else { limit }
+}
+
+fn (app App) transcript_visible() int {
+	separator_y := app.term_height() - 2 - app.input_row_count()
+	visible := separator_y - 2
+	return if visible < 0 { 0 } else { visible }
+}
+
+fn (app App) max_transcript_top() int {
+	lines := app.render_lines(app.term_width() - 2)
+	visible := app.transcript_visible()
+	if lines.len > visible {
+		return lines.len - visible
+	}
+	return 0
+}
+
+fn (mut app App) scroll_up() {
+	max_top := app.max_transcript_top()
+	mut top := if app.follow { max_top } else { app.scroll_pos }
+	top -= 10
+	if top < 0 {
+		top = 0
+	}
+	app.scroll_pos = top
+	app.follow = top >= max_top
+}
+
+fn (mut app App) scroll_down() {
+	if app.follow {
+		return
+	}
+	max_top := app.max_transcript_top()
+	mut top := app.scroll_pos + 10
+	if top > max_top {
+		top = max_top
+	}
+	app.scroll_pos = top
+	app.follow = top >= max_top
+}
+
+struct InputLayout {
+	rows       []string
+	starts     []int
+	ends       []int
+	cursor_row int
+	cursor_col int
+}
+
+// input_layout wraps the input exactly like the renderer. It keeps the input
+// index at the start and end of every visual row so movement keys can work on
+// what the user actually sees.
+fn input_layout(input []rune, cursor int, width int) InputLayout {
+	row_width := if width < 1 { 1 } else { width }
+	mut rows := []string{}
+	mut starts := [0]
+	mut ends := []int{}
+	mut current := []rune{}
+	mut cursor_row := 0
+	mut cursor_col := 0
+	mut cursor_set := false
+
+	for i, r in input {
+		if r != `\n` && current.len >= row_width {
+			rows << current.string()
+			ends << i
+			current = []rune{}
+			starts << i
+		}
+		if !cursor_set && i == cursor {
+			cursor_row = rows.len
+			cursor_col = current.len
+			cursor_set = true
+		}
+		if r == `\n` {
+			rows << current.string()
+			ends << i
+			current = []rune{}
+			starts << i + 1
+		} else {
+			current << r
+		}
+	}
+
+	if !cursor_set {
+		cursor_row = rows.len
+		cursor_col = current.len
+	}
+	rows << current.string()
+	ends << input.len
+
+	return InputLayout{
+		rows:       rows
+		starts:     starts
+		ends:       ends
+		cursor_row: cursor_row
+		cursor_col: cursor_col
+	}
+}
+
+fn input_view(layout InputLayout, max_rows int) ([]string, int) {
+	limit := if max_rows < 1 { 1 } else { max_rows }
+	if layout.rows.len <= limit {
+		return layout.rows, 0
+	}
+	mut offset := layout.cursor_row - limit + 1
+	if offset < 0 {
+		offset = 0
+	}
+	max_offset := layout.rows.len - limit
+	if offset > max_offset {
+		offset = max_offset
+	}
+	return layout.rows[offset..offset + limit], offset
 }
 
 fn (mut app App) view(mut ctx bobatea.Context) {
 	width := ctx.window_width()
 	height := ctx.window_height()
+	app.win_width = width
+	app.win_height = height
 	if width < 10 || height < 8 {
 		return
 	}
@@ -229,27 +570,38 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	ctx.draw_text(15, 0, 'model: ${app.cfg.model}')
 	ctx.reset_color()
 
+	layout := app.input_layout()
+	visible_rows, offset := input_view(layout, app.input_limit())
+	input_rows := if visible_rows.len < 1 { 1 } else { visible_rows.len }
+	separator_y := height - 2 - input_rows
+	transcript_visible := separator_y - 2
+
 	ctx.set_color(bobatea.Color{
 		r: 70
 		g: 70
 		b: 70
 	})
 	ctx.draw_text(0, 1, '─'.repeat(width))
-	ctx.draw_text(0, height - 3, '─'.repeat(width))
+	if separator_y > 1 {
+		ctx.draw_text(0, separator_y, '─'.repeat(width))
+	}
 	ctx.reset_color()
 
-	visible := height - 5
 	lines := app.render_lines(width - 2)
-	max_scroll := if lines.len > visible { lines.len - visible } else { 0 }
-	mut scroll := max_scroll - app.scroll
-	if scroll < 0 {
-		scroll = 0
+	max_top := if transcript_visible > 0 && lines.len > transcript_visible {
+		lines.len - transcript_visible
+	} else {
+		0
 	}
-	if scroll > max_scroll {
-		scroll = max_scroll
+	mut top := if app.follow { max_top } else { app.scroll_pos }
+	if top < 0 {
+		top = 0
 	}
-	for i in 0 .. visible {
-		idx := scroll + i
+	if top > max_top {
+		top = max_top
+	}
+	for i in 0 .. transcript_visible {
+		idx := top + i
 		if idx >= lines.len {
 			break
 		}
@@ -259,21 +611,17 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		ctx.reset_color()
 	}
 
+	input_y := separator_y + 1
 	ctx.set_color(bobatea.Color{
 		r: 120
 		g: 220
 		b: 140
 	})
-	ctx.draw_text(1, height - 2, '>')
+	ctx.draw_text(1, input_y, '>')
 	ctx.reset_color()
-
-	input_width := width - 4
-	input_end := if app.input.len < input_width { app.input.len } else { input_width }
-	input_text := app.input[..input_end].string()
-	ctx.draw_text(3, height - 2, input_text)
-	ctx.show_cursor()
-	cursor_x := 3 + bobatea.visible_len(app.input[..app.cursor].string())
-	ctx.set_cursor_position(if cursor_x < width { cursor_x } else { width - 1 }, height - 2)
+	for i, row in visible_rows {
+		ctx.draw_text(3, input_y + i, row)
+	}
 
 	ctx.set_color(bobatea.Color{
 		r: 110
@@ -281,13 +629,26 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		b: 110
 	})
 	status_mode := if app.mode == .plan { 'plan' } else { 'build' }
-	status := if app.busy {
-		'${status_mode} · working…'
+	mut status := if app.busy {
+		frame := spinner_frames[app.spinner % spinner_frames.len]
+		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel'
 	} else {
-		'${status_mode} · enter send · tab mode · pgup/pgdn scroll · ctrl+c quit'
+		'${status_mode} · enter send · ctrl+o newline · tab mode · pgup/pgdn · ctrl+d quit'
+	}
+	if !app.follow {
+		status += ' · ↑ scrolled'
 	}
 	ctx.draw_text(1, height - 1, status)
 	ctx.reset_color()
+
+	// The cursor is set last, after every draw_text call. bobatea flushes
+	// cursor_pos to the terminal as a 1-based coordinate without converting the
+	// 0-based grid position, so compensate here.
+	cursor_y := input_y + layout.cursor_row - offset
+	cursor_x := 3 + layout.cursor_col
+	ctx.show_cursor()
+	ctx.set_cursor_to_vertical_bar()
+	ctx.set_cursor_position(cursor_x + 1, cursor_y + 1)
 }
 
 fn (mut app App) clone() bobatea.Model {
@@ -330,15 +691,21 @@ fn wrap_text(text string, width int) []string {
 	}
 	mut out := []string{}
 	for raw in text.split('\n') {
+		if raw.len == 0 {
+			out << ''
+			continue
+		}
 		mut line := []rune{}
 		for r in raw.runes() {
-			line << r
 			if line.len >= width {
 				out << line.string()
 				line = []rune{}
 			}
+			line << r
 		}
-		out << line.string()
+		if line.len > 0 {
+			out << line.string()
+		}
 	}
 	return out
 }

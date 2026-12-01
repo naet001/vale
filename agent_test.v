@@ -11,11 +11,16 @@ mut:
 
 struct FakeChatter {
 mut:
-	state   &FakeState
-	replies []ChatMessage
+	state          &FakeState
+	replies        []ChatMessage
+	steers         &SteerQueue = unsafe { nil }
+	steer_on_call  int
+	cancel         &CancelToken = unsafe { nil }
+	cancel_on_call int
+	emit_text      bool
 }
 
-fn (mut f FakeChatter) chat(_ []ChatMessage, tools []ToolDef) !ChatMessage {
+fn (mut f FakeChatter) chat(_ []ChatMessage, tools []ToolDef, events chan TurnEvent, _ &CancelToken) !ChatMessage {
 	if f.state.calls >= f.replies.len {
 		return error('fake ran out of replies')
 	}
@@ -26,7 +31,27 @@ fn (mut f FakeChatter) chat(_ []ChatMessage, tools []ToolDef) !ChatMessage {
 	f.state.tools << names
 	reply := f.replies[f.state.calls]
 	f.state.calls++
+	if f.state.calls == f.steer_on_call && f.steers != unsafe { nil } {
+		f.steers.push('please stop')
+	}
+	if f.state.calls == f.cancel_on_call && f.cancel != unsafe { nil } {
+		f.cancel.cancel()
+	}
+	if f.emit_text && reply.content != '' {
+		events <- TurnEvent{
+			kind: .text_delta
+			text: reply.content
+		}
+	}
 	return reply
+}
+
+fn make_agent(cfg Config, chatter Chatter) Agent {
+	return Agent{
+		cfg:     cfg
+		chatter: chatter
+		events:  chan TurnEvent{cap: 256}
+	}
 }
 
 fn agent_temp_dir(name string) string {
@@ -64,12 +89,9 @@ fn test_agent_returns_plain_reply() {
 		state:   state
 		replies: [text_reply('hello back')]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 3
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 3
+	}, fake)
 
 	result := agent.run_turn('hi', .plan)
 	assert result.error == ''
@@ -97,12 +119,9 @@ fn test_agent_executes_tool_calls_and_continues() {
 			text_reply('the file says file body'),
 		]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 3
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 3
+	}, fake)
 
 	result := agent.run_turn('read it', .build)
 	assert result.error == ''
@@ -124,12 +143,9 @@ fn test_agent_stops_after_max_steps() {
 			tool_reply('call_3', 'bash', '{"command":"echo three"}'),
 		]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 2
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 2
+	}, fake)
 
 	result := agent.run_turn('loop forever', .build)
 	assert result.error.contains('stopped after 2 steps')
@@ -142,12 +158,9 @@ fn test_plan_mode_offers_only_read() {
 		state:   state
 		replies: [text_reply('a plan')]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 1
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, fake)
 
 	_ := agent.run_turn('plan it', .plan)
 	assert state.tools.len == 1
@@ -160,12 +173,9 @@ fn test_build_mode_offers_all_tools() {
 		state:   state
 		replies: [text_reply('done')]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 1
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, fake)
 
 	_ := agent.run_turn('build it', .build)
 	assert state.tools.len == 1
@@ -187,12 +197,9 @@ fn test_plan_mode_refuses_write_even_if_model_requests_it() {
 			text_reply('I could not write in plan mode'),
 		]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 3
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 3
+	}, fake)
 
 	result := agent.run_turn('write a file', .plan)
 	assert result.steps.len == 1
@@ -206,15 +213,89 @@ fn test_agent_rewrites_system_prompt_when_mode_changes() {
 		state:   state
 		replies: [text_reply('planned'), text_reply('built')]
 	}
-	mut agent := Agent{
-		cfg:     Config{
-			max_steps: 1
-		}
-		chatter: fake
-	}
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, fake)
 
 	_ := agent.run_turn('first', .plan)
 	assert agent.messages[0].content.contains('PLAN mode')
 	_ := agent.run_turn('second', .build)
 	assert agent.messages[0].content.contains('BUILD mode')
+}
+
+fn test_agent_emits_incremental_events() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:     state
+		replies:   [text_reply('hello')]
+		emit_text: true
+	}
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, fake)
+
+	result := agent.run_turn('hi', .plan)
+	assert result.text == 'hello'
+	mut kinds := []TurnEventKind{}
+	for {
+		event := agent.try_event() or { break }
+		kinds << event.kind
+	}
+	assert kinds == [.thinking, .text_delta, .text_end]
+}
+
+fn test_agent_sees_a_steer_before_the_next_request() {
+	mut state := &FakeState{}
+	mut agent := make_agent(Config{
+		max_steps: 3
+	}, FakeChatter{
+		state: state
+	})
+	mut fake := FakeChatter{
+		state:         state
+		replies:       [text_reply('first'), text_reply('second')]
+		steers:        &agent.steers
+		steer_on_call: 1
+	}
+	agent.chatter = fake
+
+	result := agent.run_turn('hi', .build)
+	assert result.error == ''
+	assert state.calls == 2
+	assert agent.messages.len == 5
+	assert agent.messages[3].role == 'user'
+	assert agent.messages[3].content == 'please stop'
+}
+
+fn test_agent_cancels_after_the_model_call() {
+	mut state := &FakeState{}
+	mut agent := make_agent(Config{
+		max_steps: 3
+	}, FakeChatter{
+		state: state
+	})
+	mut fake := FakeChatter{
+		state:          state
+		replies:        [text_reply('never used')]
+		cancel:         &agent.cancel
+		cancel_on_call: 1
+	}
+	agent.chatter = fake
+
+	result := agent.run_turn('hi', .build)
+	assert result.error == 'cancelled'
+	assert state.calls == 1
+}
+
+fn test_agent_has_and_clears_steers() {
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, FakeChatter{
+		state: &FakeState{}
+	})
+	assert !agent.has_steers()
+	agent.add_steer('hello')
+	assert agent.has_steers()
+	agent.clear_steers()
+	assert !agent.has_steers()
 }

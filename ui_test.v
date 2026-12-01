@@ -16,6 +16,18 @@ fn typed(text string) bobatea.KeyMsg {
 	}
 }
 
+fn make_app() App {
+	return App{
+		state:      &AgentState{
+			agent: new_agent(Config{
+				max_steps: 1
+			})
+		}
+		win_width:  80
+		win_height: 24
+	}
+}
+
 fn test_tab_toggles_mode() {
 	mut app := App{}
 	assert app.mode == .build
@@ -69,24 +81,92 @@ fn test_escape_clears_input() {
 	assert app.cursor == 0
 }
 
-fn test_enter_with_empty_input_does_nothing() {
+fn test_ctrl_d_quits_only_when_input_is_empty() {
 	mut app := App{}
+	cmd := app.handle_key(key('ctrl+d'))
+	assert cmd is bobatea.MsgCmd
+	if cmd is bobatea.MsgCmd {
+		assert cmd.msg is bobatea.QuitMsg
+	}
+
+	app.handle_key(typed('still here'))
+	cmd2 := app.handle_key(key('ctrl+d'))
+	assert cmd2 is bobatea.NoCmd
+	assert app.input.string() == 'still here'
+}
+
+fn test_ctrl_c_clears_the_draft() {
+	mut app := App{}
+	app.handle_key(typed('draft'))
+	cmd := app.handle_key(key('ctrl+c'))
+	assert cmd is bobatea.NoCmd
+	assert app.input.len == 0
+}
+
+fn test_ctrl_c_cancels_a_busy_turn() {
+	mut app := make_app()
+	app.busy = true
+	cmd := app.handle_key(key('ctrl+c'))
+	assert cmd is bobatea.NoCmd
+	assert app.state.agent.cancel.is_cancelled()
+}
+
+fn test_ctrl_c_while_idle_does_nothing() {
+	mut app := make_app()
+	cmd := app.handle_key(key('ctrl+c'))
+	assert cmd is bobatea.NoCmd
+	assert !app.state.agent.cancel.is_cancelled()
+}
+
+fn test_enter_with_empty_input_does_nothing() {
+	mut app := make_app()
 	cmd := app.handle_key(key('enter'))
 	assert cmd is bobatea.NoCmd
 	assert app.busy == false
 	assert app.transcript.len == 0
 }
 
-fn test_enter_submits_input_and_marks_busy() {
-	mut app := App{}
+fn test_enter_submits_input_and_starts_a_batch() {
+	mut app := make_app()
 	app.handle_key(typed('hello'))
 	cmd := app.handle_key(key('enter'))
-	assert cmd is bobatea.CmdFn
+	assert cmd is bobatea.BatchCmd
 	assert app.busy == true
 	assert app.input.len == 0
 	assert app.transcript.len == 1
 	assert app.transcript[0].kind == .user
 	assert app.transcript[0].text == 'hello'
+}
+
+fn test_enter_while_busy_queues_a_steer() {
+	mut app := make_app()
+	app.busy = true
+	app.handle_key(typed('stop after this'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.input.len == 0
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .user
+	assert app.transcript[0].text == 'stop after this'
+	assert app.state.agent.has_steers()
+}
+
+fn test_ctrl_o_inserts_a_newline() {
+	mut app := App{}
+	app.handle_key(typed('one'))
+	app.handle_key(key('ctrl+o'))
+	app.handle_key(typed('two'))
+	assert app.input.string() == 'one\ntwo'
+	assert app.cursor == 7
+}
+
+fn test_alt_enter_also_inserts_a_newline_when_reported() {
+	mut app := App{}
+	app.handle_key(typed('one'))
+	app.handle_key(key('alt+enter'))
+	app.handle_key(typed('two'))
+	assert app.input.string() == 'one\ntwo'
+	assert app.cursor == 7
 }
 
 fn test_reply_appends_steps_and_text() {
@@ -126,6 +206,92 @@ fn test_reply_error_is_shown() {
 	assert app.transcript[0].kind == .error
 }
 
+fn test_reply_cancel_is_an_info_line() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_reply(AgentReplyMsg{
+		result: TurnResult{
+			error: 'cancelled'
+		}
+	})
+	assert app.busy == false
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .info
+	assert app.transcript[0].text == 'turn cancelled'
+}
+
+fn test_streaming_text_updates_one_assistant_line() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .text_delta
+		text: 'hel'
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .text_delta
+		text: 'lo'
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .text_end
+	})
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .assistant
+	assert app.transcript[0].text == 'hello'
+	assert app.streamed_text == 'hello'
+}
+
+fn test_tool_events_are_rendered() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .tool_start
+		tool: 'read'
+		args: '{"path":"main.v"}'
+	})
+	app.handle_turn_event(TurnEvent{
+		kind:   .tool_result
+		tool:   'read'
+		result: 'module main'
+	})
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .tool
+	assert app.transcript[0].text == 'read {"path":"main.v"}'
+	assert app.transcript[1].kind == .tool_output
+	assert app.transcript[1].text == 'module main'
+	assert app.turn_tools == 1
+}
+
+fn test_reply_does_not_duplicate_streamed_text() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .text_delta
+		text: 'hello'
+	})
+	app.handle_reply(AgentReplyMsg{
+		result: TurnResult{
+			text: 'hello'
+		}
+	})
+	assert app.transcript.len == 1
+	assert app.transcript[0].text == 'hello'
+}
+
+fn test_reply_starts_a_follow_up_for_a_late_steer() {
+	mut app := make_app()
+	app.busy = true
+	app.state.agent.add_steer('one more thing')
+	cmd := app.handle_reply(AgentReplyMsg{
+		result: TurnResult{}
+	})
+	assert cmd is bobatea.BatchCmd
+	assert app.busy == true
+}
+
 fn test_wrap_text_splits_long_lines() {
 	lines := wrap_text('abcdefghij', 4)
 	assert lines == ['abcd', 'efgh', 'ij']
@@ -134,6 +300,11 @@ fn test_wrap_text_splits_long_lines() {
 fn test_wrap_text_keeps_newlines() {
 	lines := wrap_text('one\ntwo', 20)
 	assert lines == ['one', 'two']
+}
+
+fn test_wrap_text_exact_width_has_no_trailing_empty_row() {
+	lines := wrap_text('abcd', 4)
+	assert lines == ['abcd']
 }
 
 fn test_render_lines_adds_prefixes() {
@@ -150,4 +321,123 @@ fn test_render_lines_adds_prefixes() {
 	assert lines.len == 2
 	assert lines[0].text.starts_with('› ')
 	assert lines[1].text.starts_with('● ')
+}
+
+fn test_input_layout_wraps_and_maps_cursor() {
+	layout := input_layout('abcdef'.runes(), 6, 4)
+	assert layout.rows == ['abcd', 'ef']
+	assert layout.starts == [0, 4]
+	assert layout.ends == [4, 6]
+	assert layout.cursor_row == 1
+	assert layout.cursor_col == 2
+
+	start := input_layout('abcdef'.runes(), 4, 4)
+	assert start.cursor_row == 1
+	assert start.cursor_col == 0
+
+	middle := input_layout('abcdef'.runes(), 2, 4)
+	assert middle.cursor_row == 0
+	assert middle.cursor_col == 2
+}
+
+fn test_input_layout_handles_newlines() {
+	layout := input_layout('ab\ncd'.runes(), 5, 10)
+	assert layout.rows == ['ab', 'cd']
+	assert layout.starts == [0, 3]
+	assert layout.ends == [2, 5]
+	assert layout.cursor_row == 1
+	assert layout.cursor_col == 2
+}
+
+fn test_input_view_scrolls_to_keep_cursor_visible() {
+	layout := InputLayout{
+		rows:       ['0', '1', '2', '3', '4']
+		starts:     [0, 1, 2, 3, 4]
+		ends:       [1, 2, 3, 4, 5]
+		cursor_row: 4
+		cursor_col: 0
+	}
+	rows, offset := input_view(layout, 3)
+	assert offset == 2
+	assert rows == ['2', '3', '4']
+}
+
+fn test_input_rows_are_capped_on_short_terminals() {
+	mut app := App{
+		win_width:  40
+		win_height: 8
+	}
+	app.input = 'a\nb\nc\nd\ne\nf\ng\nh'.runes()
+	assert app.input_layout().rows.len == 8
+	assert app.input_row_count() == 4
+}
+
+fn test_home_and_end_follow_visual_rows() {
+	mut app := App{
+		win_width: 8
+	}
+	app.input = 'abcdef'.runes()
+	app.cursor = 6
+	app.handle_key(key('home'))
+	assert app.cursor == 4
+	app.handle_key(key('end'))
+	assert app.cursor == 6
+}
+
+fn test_up_and_down_move_between_visual_rows() {
+	mut app := App{
+		win_width: 8
+	}
+	app.input = 'abcdef'.runes()
+	app.cursor = 6
+	app.handle_key(key('up'))
+	assert app.cursor == 2
+	app.handle_key(key('down'))
+	assert app.cursor == 6
+}
+
+fn test_page_up_and_down_follow_the_transcript() {
+	mut app := App{
+		win_width:  40
+		win_height: 12
+	}
+	for i in 0 .. 20 {
+		app.transcript << Line{
+			kind: .user
+			text: 'line ${i}'
+		}
+	}
+	app.handle_key(key('page_up'))
+	assert app.follow == false
+	assert app.scroll_pos == 3
+	app.handle_key(key('page_down'))
+	assert app.follow == true
+}
+
+fn test_tick_advances_the_spinner_and_rearms() {
+	mut app := App{
+		busy: true
+	}
+	cmd := app.handle_tick()
+	assert app.spinner == 1
+	assert cmd is bobatea.TickCmd
+}
+
+fn test_tick_stops_when_idle() {
+	mut app := App{}
+	cmd := app.handle_tick()
+	assert cmd is bobatea.NoCmd
+}
+
+fn test_tick_drains_turn_events() {
+	mut app := make_app()
+	app.busy = true
+	app.state.agent.emit(TurnEvent{
+		kind: .text_delta
+		text: 'hi'
+	})
+	app.handle_tick()
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .assistant
+	assert app.transcript[0].text == 'hi'
 }
