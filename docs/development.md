@@ -48,6 +48,7 @@ The suite is split by component:
 | `agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
 | `tools_test.v` | read/write/bash behavior, truncation, timeout |
 | `ui_test.v` | Input editing and layout, keys, tick/spinner, streaming rendering |
+| `log_test.v` | Levels, path resolution, previews, file writing, permissions |
 | `main_test.v` | Quit key handling |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
@@ -102,6 +103,34 @@ $EDITOR /tmp/vale-config/vale/config.toml
 XDG_CONFIG_HOME=/tmp/vale-config ./vale
 ```
 
+## Debugging a turn
+
+The TUI logs to a file, so keep a second terminal open and tail it:
+
+```sh
+VALE_LOG_LEVEL=debug VALE_LOG_FILE=/tmp/vale.log ./vale
+tail -f /tmp/vale.log
+```
+
+The log records the whole lifecycle:
+
+- `turn start` and `request step=...` show how far the loop got.
+- `provider request` without a following `provider response` points at the
+  network or the server.
+- `provider api error status=...` shows non-200 API responses and their bodies.
+- `sse content` and `sse tool fragment` show streamed events as they arrive.
+- `sse invalid event` includes a truncated payload when the server sends
+  something the parser cannot decode.
+- `tool start` and `tool done` bracket execution; `tool error` includes a
+  preview of the returned error.
+- `turn done`, `turn cancelled`, and `request failed` record the outcome.
+- `ui tick delayed` means the update thread was blocked long enough to be worth
+  investigating.
+
+The API key and Authorization header are never logged. Use
+`VALE_LOG_LEVEL=off` to confirm the no-logging path, or point
+`VALE_LOG_FILE` at a temporary path when testing.
+
 ## Project layout
 
 ```
@@ -112,6 +141,7 @@ XDG_CONFIG_HOME=/tmp/vale-config ./vale
 ├── provider.v      OpenAI-compatible client
 ├── tools.v         tool implementations and schemas
 ├── config.v        TOML and environment configuration
+├── log.v           diagnostic logger
 ├── *_test.v        unit tests
 ├── docs/           documentation
 └── v.mod           module metadata

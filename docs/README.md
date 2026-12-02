@@ -7,17 +7,17 @@ in a TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
 There is one binary and one conversation; responses stream as they arrive and
 there is no plugin system. Configuration is an optional TOML file plus
-environment variables.
+environment variables. Diagnostics can be written to a file for debugging.
 
 ## Guides
 
 | Document | What it covers |
 | --- | --- |
-| [architecture.md](architecture.md) | Components, the turn loop, and how the TUI runs a turn |
+| [architecture.md](architecture.md) | Components, the turn loop, logging, and how the TUI runs a turn |
 | [tools.md](tools.md) | Tool behavior, schemas, limits, and failure handling |
 | [modes.md](modes.md) | Plan/build modes and the read-only guarantee |
-| [configuration.md](configuration.md) | TOML file, environment variables, and provider setup |
-| [development.md](development.md) | Build, test, layout, and manual TUI checks |
+| [configuration.md](configuration.md) | TOML file, environment variables, logging, and provider setup |
+| [development.md](development.md) | Build, test, layout, manual TUI checks, and debugging |
 
 ## The short version
 
@@ -30,5 +30,6 @@ environment variables.
    for cancellation.
 4. `provider.v` performs the streaming HTTP request and assembles the reply.
 5. `tools.v` implements and describes the three tools.
+6. `log.v` writes optional diagnostics to a file without disturbing the TUI.
 
 Read [architecture.md](architecture.md) next.

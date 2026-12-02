@@ -34,6 +34,8 @@ terminal UI.
   injected before the next model request.
 - **cancellation** — `Ctrl+C` with an empty input cancels the turn after any
   running tool finishes.
+- **diagnostics** — an optional file log records turns, requests, SSE events,
+  tool calls, and errors. See [Logging](#logging).
 
 ## Quick start
 
@@ -63,6 +65,7 @@ model = "gpt-4o-mini"
 base_url = "https://api.openai.com/v1"
 api_key = "sk-..."
 max_steps = 500
+log_level = "info"
 ```
 
 All file keys are optional; anything not set in the file falls back to the
@@ -70,6 +73,27 @@ environment or a default. Environment variables override the file per field, and
 a missing file is fine. If the file contains an API key, restrict it with
 `chmod 600 ~/.config/vale/config.toml`. See
 [docs/configuration.md](docs/configuration.md) for the full precedence rules.
+
+## Logging
+
+Logs go to a file because the TUI owns the terminal:
+
+```sh
+tail -f "${XDG_STATE_HOME:-$HOME/.local/state}/vale/vale.log"
+```
+
+- `VALE_LOG_LEVEL` or `log_level` sets `off`, `error`, `warn`, `info` (default),
+  or `debug`.
+- `VALE_LOG_FILE` or `log_file` overrides the default path.
+- `debug` includes short, single-line previews of prompts, SSE payloads, tool
+  arguments, and tool results. The API key and Authorization header are never
+  logged.
+- The log file is created with `0600` permissions. Set `VALE_LOG_LEVEL=off` to
+  write nothing.
+
+When logging is enabled, the startup transcript shows the active log path. See
+[docs/development.md](docs/development.md#debugging-a-turn) for a debugging
+recipe.
 
 ## Keys
 

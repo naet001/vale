@@ -2,7 +2,8 @@
 
 `vale` is a coding agent written in V with a bobatea TUI. All
 source is a single V module (`main`) in the repo root; there is no package split
-and no persistence. Detailed behavior docs live in `docs/`.
+and no persistence beyond the optional diagnostic log. Detailed behavior docs
+live in `docs/`.
 
 ## Setup and checks
 
@@ -28,8 +29,8 @@ and no persistence. Detailed behavior docs live in `docs/`.
 
 - `main.v` loads config, creates the shared `Agent`, and starts bobatea.
   `ui.v` owns the model/transcript/input, `agent.v` the turn loop and mode
-  gating, `provider.v` HTTP/SSE, `tools.v` tool implementations/schemas, and
-  `config.v` XDG TOML + env.
+  gating, `provider.v` HTTP/SSE, `tools.v` tool implementations/schemas,
+  `config.v` XDG TOML + env, and `log.v` the diagnostic file logger.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
   execution happen on the background thread. The UI drains the bounded event
@@ -64,7 +65,15 @@ and no persistence. Detailed behavior docs live in `docs/`.
 - Config precedence is per field: environment (`OPENAI_API_KEY` only as an
   API-key fallback) → `$XDG_CONFIG_HOME/vale/config.toml` → default. Unknown
   TOML keys are fatal. Config tests must use `load_config_from(path)` or a
-  temporary `XDG_CONFIG_HOME` so they never read the developer's real config.
+  temporary `XDG_CONFIG_HOME` so they never read the developer's real config,
+  and must unset `VALE_LOG_LEVEL`/`VALE_LOG_FILE` so they never inherit the
+  developer's environment.
+- `log.v` must stay nil-safe (`Logger{}` is a no-op), thread-safe, and
+  non-fatal: a failed log open disables logging but never aborts a turn. Logs go
+  to a file because the TUI owns the terminal. Never log the API key or
+  Authorization header; content previews are truncated and single-line. Keep
+  `info` metadata-only-ish and put per-event payload previews behind `debug`.
+  `log_test.v` must use temporary paths, never the real XDG state directory.
 - `bash` uses `sh -c` and merges stderr. It only time-limits commands when
   `timeout` or `gtimeout` is on `PATH`; the timeout test assumes `timeout`.
 - Root `index.html` and `styles.css` are a standalone portfolio mockup, separate

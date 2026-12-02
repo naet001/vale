@@ -2,7 +2,8 @@
 
 vale is a single V module (`main`) split across a few files. There is no
 framework beyond bobatea, and no persistence: the conversation lives in memory
-for the lifetime of the process.
+for the lifetime of the process. The optional diagnostic log is the only file
+vale writes on its own; the tools can write wherever the model asks.
 
 ## Components
 
@@ -14,6 +15,7 @@ for the lifetime of the process.
 | `provider.v` | OpenAI-compatible streaming HTTP client and wire types |
 | `tools.v` | `read`, `write`, `bash` implementations, schemas, and dispatch |
 | `config.v` | XDG TOML and environment parsing and validation |
+| `log.v` | Thread-safe file logger, levels, path resolution, safe previews |
 | `*_test.v` | Unit tests for each component |
 
 ## Startup
@@ -21,6 +23,7 @@ for the lifetime of the process.
 ```
 main
  ├─ load_config()            XDG TOML + env → Config
+ ├─ new_logger(...)          Config → Logger (file or no-op)
  ├─ new_agent(cfg)           Config → Agent (owns history)
  ├─ App{ cfg, state, ... }   TUI model
  └─ bobatea.new_program(...) enter alternate screen and run
@@ -136,6 +139,24 @@ is present.
 The client disables HTTP/2 and connection reuse for the streaming request,
 allows a two-minute read timeout, and caps copied progress at 1 MiB.
 
+## Logging
+
+`log.v` wraps V's `log.ThreadSafeLog` in a small `Logger` value. A zero-value
+`Logger` is a no-op, so tests and callers that do not configure logging need no
+checks. `new_logger` resolves the path, creates the parent directory, pre-creates
+the file with `0600` permissions, and flushes every line so the final events
+survive a panic or `exit(0)`.
+
+Logging is needed on both threads: the TUI reports submissions, ticks, and
+replies, while the background turn reports requests, stream events, and tools.
+`ThreadSafeLog` serializes the writes. The TUI never logs to stderr because
+bobatea is using the terminal in the alternate screen.
+
+Default level is `info`; `debug` adds per-event SSE summaries and truncated,
+single-line previews of prompts, tool arguments, and results. The API key and
+Authorization header are never written. If the file cannot be opened, logging
+disables itself and the turn continues.
+
 ## Limits and failure handling
 
 - Tool output is capped at 64 KiB with a truncation marker.
@@ -149,6 +170,8 @@ allows a two-minute read timeout, and caps copied progress at 1 MiB.
 - The event channel holds 256 events; the UI drains it on every tick and again
   when the turn finishes.
 - Cancellation returns a `cancelled` result instead of an error line.
+- A logging failure only disables the logger; it never aborts a turn. A tick
+  delayed by more than one second is logged as a warning.
 
 ## Events, steering, and cancellation
 
