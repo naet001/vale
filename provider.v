@@ -1,6 +1,6 @@
 module main
 
-import json
+import json2
 import net.http
 import strings
 import time
@@ -128,16 +128,16 @@ fn encode_stream_chat_request(model string, messages []ChatMessage, tools []Tool
 }
 
 fn encode_chat_request_with_stream(model string, messages []ChatMessage, tools []ToolDef, stream bool) string {
-	return json.encode(ChatRequest{
+	return json2.encode(ChatRequest{
 		model:    model
 		messages: messages
 		tools:    tools
 		stream:   stream
-	})
+	}, escape_unicode: true, time_as_unix: true)
 }
 
 fn decode_chat_response(body string) !ChatMessage {
-	resp := json.decode(ChatResponse, body) or { return error('invalid response: ${err}') }
+	resp := json2.decode[ChatResponse](body) or { return error('invalid response: ${err}') }
 	if resp.choices.len == 0 {
 		return error('response contained no choices')
 	}
@@ -145,7 +145,7 @@ fn decode_chat_response(body string) !ChatMessage {
 }
 
 fn api_error_message(status int, body string) string {
-	api_err := json.decode(ApiErrorResponse, body) or { return 'api error ${status}: ${body}' }
+	api_err := json2.decode[ApiErrorResponse](body) or { return 'api error ${status}: ${body}' }
 	return 'api error ${status}: ${api_err.error.message}'
 }
 
@@ -253,7 +253,7 @@ fn (mut s SseState) handle_event(data string) ! {
 		s.logger.debug('sse done events=${s.event_count}')
 		return
 	}
-	chunk := json.decode(StreamChunk, payload) or {
+	chunk := json2.decode[StreamChunk](payload) or {
 		s.logger.warn('sse invalid event=${s.event_count} payload=${log_preview(payload, 300)} error=${err}')
 		return error('invalid stream event: ${err}')
 	}
@@ -264,8 +264,7 @@ fn (mut s SseState) handle_event(data string) ! {
 		}
 		if choice.delta.content != '' {
 			s.content.write_string(choice.delta.content)
-			s.logger.debug('sse content event=${s.event_count} chars=${choice.delta.content.len} preview=${log_preview(choice.delta.content,
-				160)}')
+			s.logger.debug('sse content event=${s.event_count} chars=${choice.delta.content.len} preview=${log_preview(choice.delta.content, 160)}')
 			s.events <- TurnEvent{
 				kind: .text_delta
 				text: choice.delta.content
@@ -321,6 +320,22 @@ fn sse_progress(req &http.Request, chunk []u8, body_read_so_far u64, body_expect
 	state.feed(chunk.bytestr())!
 }
 
+fn provider_response_complete_after_eintr(code int, done bool) bool {
+	$if linux {
+		return code == 4 && done
+	}
+	return false
+}
+
+fn provider_request_error(message string, code int) string {
+	$if linux {
+		if code == 4 {
+			return 'request interrupted by Linux EINTR (errno 4) before the provider stream completed: ${message}. Vale cannot safely replay the request; update V to a version with EINTR-safe socket reads.'
+		}
+	}
+	return 'request failed: ${message}'
+}
+
 fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ChatMessage {
 	started := time.now()
 	body := encode_stream_chat_request(p.model, messages, tools)
@@ -348,13 +363,17 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 			p.logger.info('provider cancelled request elapsed_ms=${elapsed_ms(started)}')
 			return error('cancelled')
 		}
-		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
-		return error('request failed: ${err}')
+		if provider_response_complete_after_eintr(err.code(), state.done) {
+			p.logger.warn('provider stream completed before EINTR elapsed_ms=${elapsed_ms(started)}')
+			return state.message()
+		}
+		failure := provider_request_error(err.msg(), err.code())
+		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(failure, 300)}')
+		return error(failure)
 	}
 	p.logger.debug('provider response status=${resp.status_code} elapsed_ms=${elapsed_ms(started)}')
 	if resp.status_code != 200 {
-		p.logger.error('provider api error status=${resp.status_code} body=${log_preview(resp.body,
-			300)}')
+		p.logger.error('provider api error status=${resp.status_code} body=${log_preview(resp.body, 300)}')
 		return error(api_error_message(resp.status_code, resp.body))
 	}
 	state.finish() or {
@@ -362,8 +381,7 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 			p.logger.info('provider cancelled stream elapsed_ms=${elapsed_ms(started)}')
 			return error('cancelled')
 		}
-		p.logger.error('provider stream failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(),
-			300)}')
+		p.logger.error('provider stream failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
 		return err
 	}
 	if cancel.is_cancelled() {
@@ -382,8 +400,7 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 		return err
 	}
 	if msg.content != '' {
-		p.logger.debug('fallback content chars=${msg.content.len} preview=${log_preview(msg.content,
-			300)}')
+		p.logger.debug('fallback content chars=${msg.content.len} preview=${log_preview(msg.content, 300)}')
 		events <- TurnEvent{
 			kind: .text_delta
 			text: msg.content

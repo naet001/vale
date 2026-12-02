@@ -1,5 +1,26 @@
 module main
 
+fn test_provider_only_accepts_eintr_after_done_marker() {
+	$if linux {
+		assert provider_response_complete_after_eintr(4, true)
+		assert !provider_response_complete_after_eintr(4, false)
+		assert !provider_response_complete_after_eintr(0, true)
+	} $else {
+		assert !provider_response_complete_after_eintr(4, true)
+	}
+}
+
+fn test_provider_request_error_identifies_incomplete_linux_eintr() {
+	$if linux {
+		message := provider_request_error('net: socket error: 4; code: 4', 4)
+		assert message.contains('Linux EINTR (errno 4)')
+		assert message.contains('before the provider stream completed')
+		assert message.contains('cannot safely replay')
+	} $else {
+		assert provider_request_error('socket error', 4) == 'request failed: socket error'
+	}
+}
+
 fn test_encode_chat_request_includes_tools() {
 	tools := [
 		ToolDef{

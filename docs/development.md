@@ -15,6 +15,76 @@ v install --git https://git.catkin.dev/tauraamui/bobatea
 
 It is installed into `~/.vmodules/bobatea` and shared by other V projects.
 
+## Zig port prerequisites
+
+The Zig implementation lives in `zig/` and builds alongside the V sources until
+the migration completes. It needs:
+
+- [Zig](https://ziglang.org) 0.17.1, exactly. `build.zig.zon` pins
+  `minimum_zig_version`, and OpenTUI's native module requires that version.
+- The **x86_64** Zig build. Check it before trusting any build error:
+
+  ```sh
+  file "$(command -v zig)"     # must say "ELF 64-bit", not "ELF 32-bit"
+  zig env | grep target        # must say x86_64-linux, not x86-linux
+  ```
+
+  A 32-bit Zig runs fine on a 64-bit machine, but its native target is
+  `x86-linux`, so `usize` is 32 bits. OpenTUI then fails on 64-bit atomics and
+  length conversions, and its examples resolve the host target without a CPU
+  model. Those errors look like upstream bugs and are not. `zig/build.zig`
+  rejects a 32-bit toolchain with one clear message.
+- No Bun, Node, or other JavaScript runtime.
+
+`zig/vendor/opentui` holds the pinned OpenTUI native package and is not
+committed. Prepare it once per checkout:
+
+```sh
+./zig/scripts/fetch-opentui.sh
+```
+
+The script downloads the `v0.9.12` source archive, verifies its SHA-256, keeps
+only `packages/native`, and extracts the package's `zig-deps/` with upstream's
+POSIX shell script. It is idempotent: re-running it is a no-op until the pinned
+version or the marker file changes, so a `zig build` in a fresh clone must be
+preceded by this step. Upstream's `prepare:zig` npm script is not used — it
+wraps the same shell script and additionally builds a static FFmpeg for video,
+which vale does not need.
+
+Build, run, and test from `zig/`:
+
+```sh
+zig build          # debug binary in zig/zig-out/bin/vale
+zig build run      # run it on the current terminal
+zig build test     # unit tests
+zig build -Doptimize=ReleaseFast
+```
+
+OpenTUI's own example defaults its target to the host. Because this project also
+ships a prebuilt binary, cross builds should name the target explicitly:
+
+```sh
+zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseFast
+```
+
+That produces a statically linked 64-bit binary; a ReleaseFast build is about
+22 MiB unstripped.
+
+`build.zig` passes `-Dvideo=false` to OpenTUI, so builds are quiet. Without
+that flag OpenTUI warns that no FFmpeg prefix exists; vale has no video, so the
+warning is noise rather than a missing feature.
+
+OpenTUI's native binding takes `*input_parser.Sink` but does not export the
+module that declares it, so `zig/src/main.zig` derives the type from
+`Context.sessionInputFeed`'s signature. If that signature changes, the build
+fails in `inputSinkType` instead of silently misreading input.
+
+TOML parsing comes from `sam701/zig-toml` at commit `4a13e49`, pinned by URL and
+package hash in `build.zig.zon`. It is a normal Zig package dependency: Zig
+fetches it into the global cache, so no preparation step is needed. Its
+`disallow_unknown_fields` option is what keeps unknown config keys fatal, which
+is existing vale behavior and must not regress.
+
 ## Build and run
 
 ```sh
@@ -31,6 +101,32 @@ VALE_API_KEY=dummy VALE_MODEL=test v run .
 Without a real endpoint, the TUI still starts and the first turn shows an error
 line when the request fails. Configuration errors are printed before the TUI
 starts.
+
+## Fixing the V TCP EINTR issue
+
+Vale uses V's `net.http` streaming transport. The interrupted `recv()` happens
+in V's standard library, not in Vale's retry logic. Vale must not replay a failed
+chat-completions POST: the provider may already have accepted it and tool calls
+could be duplicated.
+
+The patch in `patches/vlang-eintr-safe-tcp-read.patch` changes
+`vlib/net/tcp.c.v` so repeated `EINTR` from the socket read is retried at the
+read boundary. Apply it to a V source checkout matching the installed compiler,
+then rebuild V and compile Vale with that rebuilt compiler:
+
+```sh
+cd "$VROOT"
+patch --dry-run -p1 < /path/to/vale/patches/vlang-eintr-safe-tcp-read.patch
+patch -p1 < /path/to/vale/patches/vlang-eintr-safe-tcp-read.patch
+make
+./v version
+cd /path/to/vale
+/path/to/v "$PWD" -o vale
+```
+
+The patch is based on V 0.5.2's `vlib/net/tcp.c.v`. It is a workaround pending
+an upstream V release that retries EINTR in socket reads. Do not apply the V
+source patch to this Vale repository; it belongs in the V checkout.
 
 ## Tests
 
@@ -116,7 +212,12 @@ The log records the whole lifecycle:
 
 - `turn start` and `request step=...` show how far the loop got.
 - `provider request` without a following `provider response` points at the
-  network or the server.
+  network or the server. On Linux, `request interrupted by Linux EINTR (errno
+  4)` means the socket operation was interrupted. Vale accepts the response only
+  if the provider's `[DONE]` marker arrived first; otherwise it reports the
+  interruption rather than replaying a request that may already have reached the
+  provider. Update V if repeated interruptions persist, since retrying EINTR
+  safely belongs in the socket read loop.
 - `provider api error status=...` shows non-200 API responses and their bodies.
 - `sse content` and `sse tool fragment` show streamed events as they arrive.
 - `sse invalid event` includes a truncated payload when the server sends

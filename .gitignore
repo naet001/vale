@@ -25,3 +25,10 @@ bin/
 
 # Ignore installed modules through `v install --local`:
 modules/
+
+# Zig build artifacts
+zig/.zig-cache/
+zig/zig-out/
+
+# Prepared OpenTUI source, created by zig/scripts/fetch-opentui.sh
+zig/vendor/

@@ -1,6 +1,6 @@
 module main
 
-import json
+import json2
 import os
 
 const tool_output_limit = 64 * 1024
@@ -111,7 +111,7 @@ fn tool_bash(command string) ToolResult {
 }
 
 fn execute_tool(call ToolCall) ToolResult {
-	args := json.decode(map[string]string, call.function.arguments) or {
+	args := json2.decode[map[string]string](call.function.arguments) or {
 		return ToolResult{
 			name:    call.function.name
 			content: 'error: invalid arguments: ${err}'
