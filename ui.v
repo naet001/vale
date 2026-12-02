@@ -4,7 +4,44 @@ import bobatea
 import time
 
 const input_max_rows = 8
-const spinner_frames = ['|', '/', '-', '\\']
+// cli-spinners' `sand` spinner; its 80 ms interval matches tick_interval.
+const spinner_frames = [
+	'⠁',
+	'⠂',
+	'⠄',
+	'⡀',
+	'⡈',
+	'⡐',
+	'⡠',
+	'⣀',
+	'⣁',
+	'⣂',
+	'⣄',
+	'⣌',
+	'⣔',
+	'⣤',
+	'⣥',
+	'⣦',
+	'⣮',
+	'⣶',
+	'⣷',
+	'⣿',
+	'⡿',
+	'⠿',
+	'⢟',
+	'⠟',
+	'⡛',
+	'⠛',
+	'⠫',
+	'⢋',
+	'⠋',
+	'⠍',
+	'⡉',
+	'⠉',
+	'⠑',
+	'⠡',
+	'⢁',
+]
 const tick_interval = 80 * time.millisecond
 const fallback_width = 80
 const fallback_height = 24
