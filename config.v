@@ -14,6 +14,10 @@ struct Config {
 	base_url  string
 	model     string
 	max_steps int
+	log_level string
+	log_file  string
+mut:
+	logger Logger
 }
 
 struct FileConfig {
@@ -21,6 +25,8 @@ struct FileConfig {
 	base_url  string
 	api_key   string
 	max_steps int = -1
+	log_level string
+	log_file  string
 }
 
 fn config_path() string {
@@ -40,7 +46,7 @@ fn load_file_config(path string) !FileConfig {
 		msg := err.msg().replace('\n', ' ').replace('\r', ' ')
 		return error('invalid config ${path}: ${msg}')
 	}
-	allowed := ['api_key', 'base_url', 'max_steps', 'model']
+	allowed := ['api_key', 'base_url', 'log_file', 'log_level', 'max_steps', 'model']
 	raw := doc.to_any().as_map()
 	for key in raw.keys() {
 		if key !in allowed {
@@ -111,10 +117,28 @@ fn load_config_from(path string) !Config {
 		return error('max_steps in ${path} must be a positive integer')
 	}
 
+	mut log_level := os.getenv('VALE_LOG_LEVEL').trim_space().to_lower()
+	mut log_level_origin := 'VALE_LOG_LEVEL'
+	if log_level == '' {
+		log_level = file.log_level.trim_space().to_lower()
+		log_level_origin = 'log_level in ${path}'
+	}
+	if log_level == '' {
+		log_level = default_log_level
+	}
+	validate_log_level(log_level, log_level_origin) or { return error(err.msg()) }
+
+	mut log_file := os.getenv('VALE_LOG_FILE').trim_space()
+	if log_file == '' {
+		log_file = file.log_file.trim_space()
+	}
+
 	return Config{
 		api_key:   api_key
 		base_url:  base_url
 		model:     model
 		max_steps: max_steps
+		log_level: log_level
+		log_file:  log_file
 	}
 }

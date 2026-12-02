@@ -10,6 +10,8 @@ fn clear_config_env() {
 		'VALE_MODEL',
 		'VALE_BASE_URL',
 		'VALE_MAX_STEPS',
+		'VALE_LOG_LEVEL',
+		'VALE_LOG_FILE',
 		'XDG_CONFIG_HOME',
 	] {
 		os.unsetenv(name)
@@ -86,6 +88,8 @@ fn test_config_applies_defaults() {
 	assert cfg.base_url == default_base_url
 	assert cfg.max_steps == default_max_steps
 	assert cfg.max_steps == 500
+	assert cfg.log_level == 'info'
+	assert cfg.log_file == ''
 }
 
 fn test_config_trims_trailing_slash_from_base_url() {
@@ -372,4 +376,113 @@ fn test_config_empty_env_falls_back_to_file() {
 	}
 	assert cfg.model == 'file-model'
 	assert cfg.api_key == 'file-key'
+}
+
+fn test_config_loads_log_settings_from_file() {
+	clear_config_env()
+	dir := config_temp_dir('log-file')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	log_file := os.join_path(dir, 'custom.log')
+	path := write_test_config(dir, 'model = "m"\napi_key = "k"\n' +
+		'log_level = "debug"\nlog_file = "${log_file}"\n')
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.log_level == 'debug'
+	assert cfg.log_file == log_file
+}
+
+fn test_config_env_overrides_log_settings() {
+	clear_config_env()
+	dir := config_temp_dir('log-override')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "m"\napi_key = "k"\n' +
+		'log_level = "debug"\nlog_file = "/tmp/from-file.log"\n')
+	os.setenv('VALE_LOG_LEVEL', 'WARN', true)
+	os.setenv('VALE_LOG_FILE', '/tmp/from-env.log', true)
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.log_level == 'warn'
+	assert cfg.log_file == '/tmp/from-env.log'
+}
+
+fn test_config_empty_log_settings_fall_back_to_defaults() {
+	clear_config_env()
+	dir := config_temp_dir('log-empty')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "m"\napi_key = "k"\n' +
+		'log_level = ""\nlog_file = ""\n')
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.log_level == 'info'
+	assert cfg.log_file == ''
+}
+
+fn test_config_ignores_whitespace_log_env() {
+	clear_config_env()
+	os.setenv('VALE_API_KEY', 'sk-test', true)
+	os.setenv('VALE_MODEL', 'test-model', true)
+	os.setenv('VALE_LOG_LEVEL', '   ', true)
+	os.setenv('VALE_LOG_FILE', '   ', true)
+	defer {
+		clear_config_env()
+	}
+
+	cfg := load_config_from('') or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.log_level == 'info'
+	assert cfg.log_file == ''
+}
+
+fn test_config_rejects_invalid_log_level_from_env() {
+	clear_config_env()
+	os.setenv('VALE_API_KEY', 'sk-test', true)
+	os.setenv('VALE_MODEL', 'test-model', true)
+	os.setenv('VALE_LOG_LEVEL', 'verbose', true)
+	defer {
+		clear_config_env()
+	}
+
+	load_config_from('') or {
+		assert err.msg().contains('VALE_LOG_LEVEL')
+		assert err.msg().contains('debug')
+		return
+	}
+	assert false, 'expected an invalid log level to fail'
+}
+
+fn test_config_rejects_invalid_log_level_from_file() {
+	clear_config_env()
+	dir := config_temp_dir('log-invalid')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "m"\napi_key = "k"\nlog_level = "verbose"\n')
+
+	load_config_from(path) or {
+		assert err.msg().contains('log_level')
+		assert err.msg().contains(path)
+		return
+	}
+	assert false, 'expected an invalid log level to fail'
 }

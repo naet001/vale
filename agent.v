@@ -1,6 +1,7 @@
 module main
 
 import sync
+import time
 
 enum Mode {
 	plan
@@ -186,15 +187,40 @@ struct TurnResult {
 	error string
 }
 
-fn (mut a Agent) cancelled(steps []TurnStep) TurnResult {
+fn (mut a Agent) cancelled(steps []TurnStep, started time.Time) TurnResult {
+	a.cfg.logger.info('turn cancelled steps=${steps.len} elapsed_ms=${elapsed_ms(started)}')
 	return TurnResult{
 		steps: steps
 		error: 'cancelled'
 	}
 }
 
+fn elapsed_ms(start time.Time) i64 {
+	return time.now().unix_milli() - start.unix_milli()
+}
+
+fn agent_tool_names(tools []ToolDef) string {
+	if tools.len == 0 {
+		return '-'
+	}
+	mut names := []string{cap: tools.len}
+	for def in tools {
+		names << def.function.name
+	}
+	return names.join(',')
+}
+
+fn tool_result_failed(content string) bool {
+	return content.starts_with('error:') || content.starts_with('exit code ')
+}
+
 fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
+	started := time.now()
 	a.cancel.reset()
+	a.cfg.logger.info('turn start mode=${mode} chars=${user_input.len} history=${a.messages.len} max_steps=${a.cfg.max_steps}')
+	if user_input != '' {
+		a.cfg.logger.debug('turn input=${log_preview(user_input, 200)}')
+	}
 	if a.messages.len == 0 {
 		a.messages << ChatMessage{
 			role:    'system'
@@ -214,26 +240,37 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 	}
 
 	mut steps := []TurnStep{}
-	for _ in 0 .. a.cfg.max_steps {
+	for step in 0 .. a.cfg.max_steps {
 		if a.cancel.is_cancelled() {
-			return a.cancelled(steps)
+			a.cfg.logger.info('cancel observed step=${step + 1}')
+			return a.cancelled(steps, started)
 		}
-		for steer in a.take_steers() {
+		steers := a.take_steers()
+		if steers.len > 0 {
+			a.cfg.logger.info('steer drain count=${steers.len} step=${step + 1}')
+		}
+		for steer in steers {
+			a.cfg.logger.debug('steer input=${log_preview(steer, 200)}')
 			a.messages << ChatMessage{
 				role:    'user'
 				content: steer
 			}
 		}
+		tools := tool_defs_for(mode)
+		a.cfg.logger.info('request step=${step + 1} messages=${a.messages.len} tools=${agent_tool_names(tools)}')
 		a.emit(TurnEvent{
 			kind: .thinking
 		})
-		reply := a.chatter.chat(a.messages, tool_defs_for(mode), a.events, &a.cancel) or {
+		request_started := time.now()
+		reply := a.chatter.chat(a.messages, tools, a.events, &a.cancel) or {
 			a.emit(TurnEvent{
 				kind: .text_end
 			})
 			if a.cancel.is_cancelled() || err.msg().contains('cancelled') {
-				return a.cancelled(steps)
+				a.cfg.logger.info('request cancelled step=${step + 1} elapsed_ms=${elapsed_ms(request_started)}')
+				return a.cancelled(steps, started)
 			}
+			a.cfg.logger.error('request failed step=${step + 1} elapsed_ms=${elapsed_ms(request_started)} error=${log_preview(err.msg(), 300)}')
 			return TurnResult{
 				steps: steps
 				error: '${err}'
@@ -242,19 +279,27 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 		a.emit(TurnEvent{
 			kind: .text_end
 		})
+		a.cfg.logger.info('reply step=${step + 1} text_chars=${reply.content.len} tool_calls=${reply.tool_calls.len} elapsed_ms=${elapsed_ms(request_started)}')
+		if reply.content != '' {
+			a.cfg.logger.debug('reply text=${log_preview(reply.content, 300)}')
+		}
 		if a.cancel.is_cancelled() {
-			return a.cancelled(steps)
+			a.cfg.logger.info('cancel observed after reply step=${step + 1}')
+			return a.cancelled(steps, started)
 		}
 		a.messages << reply
 		if reply.tool_calls.len == 0 {
 			late := a.take_steers()
 			if late.len == 0 {
+				a.cfg.logger.info('turn done steps=${steps.len} text_chars=${reply.content.len} elapsed_ms=${elapsed_ms(started)}')
 				return TurnResult{
 					steps: steps
 					text:  reply.content
 				}
 			}
+			a.cfg.logger.info('late steer count=${late.len} step=${step + 1}')
 			for steer in late {
+				a.cfg.logger.debug('late steer input=${log_preview(steer, 200)}')
 				a.messages << ChatMessage{
 					role:    'user'
 					content: steer
@@ -264,8 +309,12 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 		}
 		for call in reply.tool_calls {
 			if a.cancel.is_cancelled() {
-				return a.cancelled(steps)
+				a.cfg.logger.info('cancel observed before tool=${call.function.name}')
+				return a.cancelled(steps, started)
 			}
+			a.cfg.logger.info('tool start name=${call.function.name} args_chars=${call.function.arguments.len}')
+			a.cfg.logger.debug('tool args=${log_preview(call.function.arguments, 200)}')
+			tool_started := time.now()
 			a.emit(TurnEvent{
 				kind: .tool_start
 				tool: call.function.name
@@ -279,6 +328,14 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 			} else {
 				execute_tool(call)
 			}
+			failed := tool_result_failed(result.content)
+			if failed {
+				a.cfg.logger.warn('tool error name=${call.function.name} result_chars=${result.content.len} elapsed_ms=${elapsed_ms(tool_started)} preview=${log_preview(result.content,
+					300)}')
+			} else {
+				a.cfg.logger.info('tool done name=${call.function.name} result_chars=${result.content.len} elapsed_ms=${elapsed_ms(tool_started)}')
+			}
+			a.cfg.logger.debug('tool result=${log_preview(result.content, 300)}')
 			a.emit(TurnEvent{
 				kind:   .tool_result
 				tool:   call.function.name
@@ -295,10 +352,12 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 				tool_call_id: call.id
 			}
 			if a.cancel.is_cancelled() {
-				return a.cancelled(steps)
+				a.cfg.logger.info('cancel observed after tool=${call.function.name}')
+				return a.cancelled(steps, started)
 			}
 		}
 	}
+	a.cfg.logger.error('turn stopped after ${a.cfg.max_steps} steps')
 	return TurnResult{
 		steps: steps
 		error: 'stopped after ${a.cfg.max_steps} steps'

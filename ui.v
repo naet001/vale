@@ -82,6 +82,7 @@ mut:
 	stream_line   int = -1
 	streamed_text string
 	turn_tools    int
+	last_tick_ms  i64
 	win_width     int
 	win_height    int
 }
@@ -125,22 +126,28 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	match key {
 		'ctrl+d' {
 			if app.input.len == 0 {
+				app.cfg.logger.info('ui quit')
 				return bobatea.quit()
 			}
 			return bobatea.no_cmd
 		}
 		'ctrl+c' {
 			if app.input.len > 0 {
+				app.cfg.logger.debug('ui clear draft chars=${app.input.len}')
 				app.clear_input()
 			} else if app.busy && app.state != unsafe { nil } {
+				app.cfg.logger.info('ui cancel requested')
 				app.state.agent.cancel_turn()
 				app.activity = 'cancelling…'
+			} else {
+				app.cfg.logger.debug('ui cancel ignored state=idle')
 			}
 			return bobatea.no_cmd
 		}
 		'tab', 'ctrl+i' {
 			// Terminals send tab as ctrl+i; bobatea reports it either way.
 			app.mode = if app.mode == .plan { .build } else { .plan }
+			app.cfg.logger.debug('ui mode=${app.mode}')
 			return bobatea.no_cmd
 		}
 		'page_up' {
@@ -242,12 +249,15 @@ fn (mut app App) move_cursor_vertical(delta int) {
 fn (mut app App) submit() bobatea.Cmd {
 	text := app.input.string().trim_space()
 	if text == '' {
+		app.cfg.logger.debug('ui submit ignored empty')
 		return bobatea.no_cmd
 	}
 	if app.busy {
 		if app.state == unsafe { nil } {
 			return bobatea.no_cmd
 		}
+		app.cfg.logger.info('ui steer chars=${text.len}')
+		app.cfg.logger.debug('ui steer input=${log_preview(text, 200)}')
 		app.state.agent.add_steer(text)
 		app.transcript << Line{
 			kind: .user
@@ -279,6 +289,11 @@ fn (mut app App) start_turn(text string) bobatea.Cmd {
 	app.stream_line = -1
 	app.streamed_text = ''
 	app.turn_tools = 0
+	app.last_tick_ms = time.now().unix_milli()
+	app.cfg.logger.info('ui turn dispatch mode=${app.mode} chars=${text.len}')
+	if text != '' {
+		app.cfg.logger.debug('ui turn input=${log_preview(text, 200)}')
+	}
 	mut state := app.state
 	mode := app.mode
 	turn := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
@@ -291,8 +306,16 @@ fn (mut app App) start_turn(text string) bobatea.Cmd {
 }
 
 fn (mut app App) handle_tick() bobatea.Cmd {
+	now := time.now().unix_milli()
+	if app.busy && app.last_tick_ms > 0 && now - app.last_tick_ms > 1000 {
+		app.cfg.logger.warn('ui tick delayed by ${now - app.last_tick_ms}ms')
+	}
+	app.last_tick_ms = now
 	app.spinner = (app.spinner + 1) % spinner_frames.len
-	app.drain_events()
+	drained := app.drain_events()
+	if drained > 0 {
+		app.cfg.logger.debug('ui tick drained=${drained}')
+	}
 	if app.busy {
 		return tick_cmd()
 	}
@@ -300,14 +323,17 @@ fn (mut app App) handle_tick() bobatea.Cmd {
 	return bobatea.no_cmd
 }
 
-fn (mut app App) drain_events() {
+fn (mut app App) drain_events() int {
 	if app.state == unsafe { nil } {
-		return
+		return 0
 	}
+	mut count := 0
 	for {
 		event := app.state.agent.try_event() or { break }
 		app.handle_turn_event(event)
+		count++
 	}
+	return count
 }
 
 fn (mut app App) handle_turn_event(event TurnEvent) {
@@ -368,6 +394,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.busy = false
 	app.activity = ''
 	app.stream_line = -1
+	app.cfg.logger.debug('ui reply error=${msg.result.error != ''} steps=${msg.result.steps.len} text_chars=${msg.result.text.len}')
 	if msg.result.error != '' {
 		if app.state != unsafe { nil } {
 			app.state.agent.clear_steers()
@@ -385,6 +412,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 		}
 	} else {
 		if app.turn_tools == 0 && msg.result.steps.len > 0 {
+			app.cfg.logger.info('ui fallback steps=${msg.result.steps.len}')
 			for step in msg.result.steps {
 				app.transcript << Line{
 					kind: .tool
@@ -398,6 +426,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 			}
 		}
 		if msg.result.text != '' && app.streamed_text == '' {
+			app.cfg.logger.info('ui fallback text_chars=${msg.result.text.len}')
 			app.transcript << Line{
 				kind: .assistant
 				text: msg.result.text
@@ -407,6 +436,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.streamed_text = ''
 	app.turn_tools = 0
 	if app.state != unsafe { nil } && msg.result.error == '' && app.state.agent.has_steers() {
+		app.cfg.logger.info('ui follow-up turn for late steer')
 		return app.start_turn('')
 	}
 	return bobatea.no_cmd

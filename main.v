@@ -1,12 +1,21 @@
 module main
 
 import bobatea
+import os
 
 fn main() {
-	cfg := load_config() or {
+	mut cfg := load_config() or {
 		eprintln('vale: ${err}')
 		exit(1)
 	}
+	cfg.logger = new_logger(cfg.log_level, cfg.log_file)
+	logger := cfg.logger
+	logger.info('vale start pid=${os.getpid()} model=${cfg.model} base_url=${cfg.base_url} max_steps=${cfg.max_steps} api_key_chars=${cfg.api_key.len}')
+	logger.debug('config path=${config_path()} exists=${os.exists(config_path())}')
+	if logger.enabled() {
+		logger.info('log level=${cfg.log_level} path=${logger.path}')
+	}
+
 	mut state := &AgentState{
 		agent: new_agent(cfg)
 	}
@@ -20,6 +29,15 @@ fn main() {
 			},
 		]
 	}
+	if logger.enabled() {
+		app.transcript << Line{
+			kind: .info
+			text: 'log: ${logger.path} (${cfg.log_level})'
+		}
+	}
 	mut program := bobatea.new_program(mut app)
-	program.run() or { panic(err) }
+	program.run() or {
+		logger.error('tui failed: ${err}')
+		panic(err)
+	}
 }

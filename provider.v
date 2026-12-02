@@ -12,6 +12,7 @@ struct Provider {
 	base_url string
 	api_key  string
 	model    string
+	logger   Logger
 }
 
 fn new_provider(cfg Config) Provider {
@@ -19,6 +20,7 @@ fn new_provider(cfg Config) Provider {
 		base_url: cfg.base_url
 		api_key:  cfg.api_key
 		model:    cfg.model
+		logger:   cfg.logger
 	}
 }
 
@@ -207,13 +209,15 @@ fn (mut p SseParser) finish() []string {
 @[heap]
 struct SseState {
 mut:
-	events     chan TurnEvent
-	cancel     &CancelToken
-	parser     SseParser
-	content    strings.Builder
-	tool_calls map[int]ToolCall
-	saw_event  bool
-	done       bool
+	events      chan TurnEvent
+	cancel      &CancelToken
+	logger      Logger
+	parser      SseParser
+	content     strings.Builder
+	tool_calls  map[int]ToolCall
+	saw_event   bool
+	done        bool
+	event_count int
 }
 
 fn (mut s SseState) feed(chunk string) ! {
@@ -242,12 +246,17 @@ fn (mut s SseState) handle_event(data string) ! {
 	if payload == '' {
 		return
 	}
+	s.event_count++
 	if payload == '[DONE]' {
 		s.saw_event = true
 		s.done = true
+		s.logger.debug('sse done events=${s.event_count}')
 		return
 	}
-	chunk := json.decode(StreamChunk, payload) or { return error('invalid stream event: ${err}') }
+	chunk := json.decode(StreamChunk, payload) or {
+		s.logger.warn('sse invalid event=${s.event_count} payload=${log_preview(payload, 300)} error=${err}')
+		return error('invalid stream event: ${err}')
+	}
 	s.saw_event = true
 	for choice in chunk.choices {
 		if choice.index != 0 {
@@ -255,6 +264,8 @@ fn (mut s SseState) handle_event(data string) ! {
 		}
 		if choice.delta.content != '' {
 			s.content.write_string(choice.delta.content)
+			s.logger.debug('sse content event=${s.event_count} chars=${choice.delta.content.len} preview=${log_preview(choice.delta.content,
+				160)}')
 			s.events <- TurnEvent{
 				kind: .text_delta
 				text: choice.delta.content
@@ -279,6 +290,7 @@ fn (mut s SseState) apply_tool_fragment(fragment StreamToolCall) {
 	}
 	call.function.arguments += fragment.function.arguments
 	s.tool_calls[fragment.index] = call
+	s.logger.debug('sse tool fragment index=${fragment.index} id=${fragment.id} name=${fragment.function.name} args_chars=${fragment.function.arguments.len}')
 }
 
 fn (mut s SseState) message() ChatMessage {
@@ -310,7 +322,9 @@ fn sse_progress(req &http.Request, chunk []u8, body_read_so_far u64, body_expect
 }
 
 fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ChatMessage {
+	started := time.now()
 	body := encode_stream_chat_request(p.model, messages, tools)
+	p.logger.debug('provider request model=${p.model} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len}')
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)
 	req.add_header(.authorization, 'Bearer ${p.api_key}')
 	req.add_header(.content_type, 'application/json')
@@ -325,34 +339,51 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 	mut state := &SseState{
 		events: events
 		cancel: cancel
+		logger: p.logger
 	}
 	req.user_ptr = voidptr(state)
 	req.on_progress_body = sse_progress
 	resp := req.do() or {
 		if cancel.is_cancelled() || err.msg().contains('cancelled') {
+			p.logger.info('provider cancelled request elapsed_ms=${elapsed_ms(started)}')
 			return error('cancelled')
 		}
+		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
 		return error('request failed: ${err}')
 	}
+	p.logger.debug('provider response status=${resp.status_code} elapsed_ms=${elapsed_ms(started)}')
 	if resp.status_code != 200 {
+		p.logger.error('provider api error status=${resp.status_code} body=${log_preview(resp.body,
+			300)}')
 		return error(api_error_message(resp.status_code, resp.body))
 	}
 	state.finish() or {
 		if cancel.is_cancelled() {
+			p.logger.info('provider cancelled stream elapsed_ms=${elapsed_ms(started)}')
 			return error('cancelled')
 		}
+		p.logger.error('provider stream failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(),
+			300)}')
 		return err
 	}
 	if cancel.is_cancelled() {
+		p.logger.info('provider cancelled after stream elapsed_ms=${elapsed_ms(started)}')
 		return error('cancelled')
 	}
 	if state.saw_event {
+		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} tool_calls=${state.tool_calls.len} elapsed_ms=${elapsed_ms(started)}')
 		return state.message()
 	}
 	// A provider that ignores `stream: true` still sends a complete JSON body.
 	// Decode it and emit the text once so the UI renders it like a stream.
-	msg := decode_chat_response(resp.body) or { return err }
+	p.logger.info('provider returned a buffered response elapsed_ms=${elapsed_ms(started)}')
+	msg := decode_chat_response(resp.body) or {
+		p.logger.error('provider decode failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
+		return err
+	}
 	if msg.content != '' {
+		p.logger.debug('fallback content chars=${msg.content.len} preview=${log_preview(msg.content,
+			300)}')
 		events <- TurnEvent{
 			kind: .text_delta
 			text: msg.content
