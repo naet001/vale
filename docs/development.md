@@ -93,6 +93,22 @@ is existing vale behavior and must not regress.
 
 ## Build and run
 
+The `Makefile` wraps the common commands:
+
+```sh
+make build    # debug binary at ./vale
+make run      # build, then run the TUI
+make test     # v test *.v
+make prod     # optimized -prod binary at ./vale
+make clean    # remove ./vale
+make help     # list targets
+```
+
+`make test` targets the root sources explicitly for the same reason described
+under [Tests](#tests): `.` recurses into the gitignored `bobatea/` dependency.
+
+The equivalent raw commands:
+
 ```sh
 v -o vale .
 ./vale
@@ -138,7 +154,7 @@ source patch to this Vale repository; it belongs in the V checkout.
 
 ```sh
 v fmt -w *.v
-v test *.v
+make test     # same as: v test *.v
 ```
 
 Target the root sources explicitly: `.` would recurse into the gitignored

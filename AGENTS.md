@@ -13,12 +13,13 @@ live in `docs/`.
   `v.mod.lock`. Install it into this checkout before building:
   `v install --locked --local`. That creates `./bobatea` (gitignored); do not
   rely on a shared `~/.vmodules/bobatea`.
-- Build: `v -o vale .` (the `vale` binary is gitignored).
-- Run: `VALE_API_KEY=dummy VALE_MODEL=test v run .`. Without a working endpoint
-  the TUI still starts and shows an error on the first turn.
+- Build: `v -o vale .` (the `vale` binary is gitignored), or `make build`.
+- Run: `VALE_API_KEY=dummy VALE_MODEL=test v run .`, or `make run` for the
+  debug binary. Without a working endpoint the TUI still starts and shows an
+  error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
   `v fmt -w *.v`
-  `v test *.v`
+  `v test *.v` (or `make test`).
 - `v test *.v` compiles each `*_test.v` separately, so the first run is slow. No
   network or API key is needed.
 - Run one test: `v test *.v -run-only test_name` (the flag is `-run-only`, not
