@@ -246,6 +246,17 @@ fn test_reply_cancel_is_an_info_line() {
 	assert app.transcript[0].text == 'turn cancelled'
 }
 
+fn test_retry_event_updates_activity() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .retry
+		text: 'rate limited; retrying in 2s (1/4)'
+	})
+	assert app.activity == 'rate limited; retrying in 2s (1/4)'
+}
+
 fn test_streaming_text_updates_one_assistant_line() {
 	mut app := App{
 		busy: true

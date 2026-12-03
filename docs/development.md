@@ -140,7 +140,7 @@ The suite is split by component:
 | File | Covers |
 | --- | --- |
 | `config_test.v` | XDG TOML and environment parsing and validation |
-| `provider_test.v` | Request encoding, SSE parsing, stream assembly, error decoding |
+| `provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
 | `agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
 | `tools_test.v` | read/write/bash behavior, truncation, timeout |
 | `ui_test.v` | Input editing and layout, keys, tick/spinner, streaming rendering |
@@ -218,7 +218,8 @@ The log records the whole lifecycle:
   interruption rather than replaying a request that may already have reached the
   provider. Update V if repeated interruptions persist, since retrying EINTR
   safely belongs in the socket read loop.
-- `provider api error status=...` shows non-200 API responses and their bodies.
+- `provider retry` shows a 429/503 retry, attempt count, delay, and `Retry-After` value.
+- `provider api error status=...` shows terminal non-200 API responses and their bodies.
 - `sse content` and `sse tool fragment` show streamed events as they arrive.
 - `sse invalid event` includes a truncated payload when the server sends
   something the parser cannot decode.

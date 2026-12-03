@@ -387,6 +387,9 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 		.thinking {
 			app.activity = 'thinking…'
 		}
+		.retry {
+			app.activity = event.text
+		}
 		.text_delta {
 			if event.text == '' {
 				return

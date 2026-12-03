@@ -13,6 +13,7 @@ enum Mode {
 // rather than in a single result at the end.
 enum TurnEventKind {
 	thinking
+	retry
 	text_delta
 	text_end
 	tool_start

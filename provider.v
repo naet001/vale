@@ -3,10 +3,71 @@ module main
 import json2
 import net.http
 import strings
+import strconv
 import time
 
 const stream_read_timeout = 2 * time.minute
 const stream_copy_limit = 1024 * 1024
+const retry_max_retries = 4
+const retry_base_delay_ms = i64(1_000)
+const retry_max_delay_ms = i64(30_000)
+const retry_cancel_poll_ms = i64(100)
+
+struct ProviderAttempt {
+	status      int
+	body        string
+	retry_after string
+	message     ChatMessage
+}
+
+fn retryable_status(status int) bool {
+	return status == 429 || status == 503
+}
+
+fn retry_after_seconds(value string) ?i64 {
+	seconds := strconv.atoi64(value.trim_space()) or { return none }
+	if seconds < 0 {
+		return none
+	}
+	return seconds
+}
+
+fn retry_delay_ms(attempt int, retry_after string) i64 {
+	if seconds := retry_after_seconds(retry_after) {
+		return if seconds > retry_max_delay_ms / 1_000 {
+			retry_max_delay_ms
+		} else {
+			seconds * 1_000
+		}
+	}
+	mut delay := retry_base_delay_ms
+	for _ in 0 .. attempt {
+		if delay >= retry_max_delay_ms / 2 {
+			return retry_max_delay_ms
+		}
+		delay *= 2
+	}
+	return delay
+}
+
+fn wait_for_retry(delay_ms i64, cancel &CancelToken) ! {
+	mut waited_ms := i64(0)
+	for waited_ms < delay_ms {
+		if cancel.is_cancelled() {
+			return error('cancelled')
+		}
+		slice_ms := if delay_ms - waited_ms < retry_cancel_poll_ms {
+			delay_ms - waited_ms
+		} else {
+			retry_cancel_poll_ms
+		}
+		time.sleep(time.Duration(slice_ms) * time.millisecond)
+		waited_ms += slice_ms
+	}
+	if cancel.is_cancelled() {
+		return error('cancelled')
+	}
+}
 
 struct Provider {
 	base_url string
@@ -342,6 +403,37 @@ fn provider_request_error(message string, code int) string {
 
 fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ChatMessage {
 	started := time.now()
+	mut retry_count := 0
+	for {
+		attempt := p.chat_once(messages, tools, events, cancel)!
+		if attempt.status == 200 {
+			p.logger.info('provider request completed elapsed_ms=${elapsed_ms(started)}')
+			return attempt.message
+		}
+		if !retryable_status(attempt.status) || retry_count >= retry_max_retries {
+			p.logger.error('provider api error status=${attempt.status} body=${log_preview(attempt.body, 300)}')
+			return error(api_error_message(attempt.status, attempt.body))
+		}
+		delay_ms := retry_delay_ms(retry_count, attempt.retry_after)
+		retry_count++
+		label := if attempt.status == 429 { 'rate limited' } else { 'provider unavailable' }
+		p.logger.warn('provider retry status=${attempt.status} attempt=${retry_count}/${retry_max_retries} delay_ms=${delay_ms} retry_after=${attempt.retry_after}')
+		events <- TurnEvent{
+			kind: .retry
+			text: '${label}; retrying in ${delay_ms / 1_000}s (${retry_count}/${retry_max_retries})'
+		}
+		wait_for_retry(delay_ms, cancel) or {
+			p.logger.info('provider retry cancelled status=${attempt.status} attempt=${retry_count}')
+			return err
+		}
+		events <- TurnEvent{
+			kind: .thinking
+		}
+	}
+}
+
+fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ProviderAttempt {
+	started := time.now()
 	effort := p.effort.get()
 	body := encode_chat_request_with_effort(p.model, messages, tools, true, effort)
 	p.logger.debug('provider request model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len}')
@@ -370,7 +462,10 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 		}
 		if provider_response_complete_after_eintr(err.code(), state.done) {
 			p.logger.warn('provider stream completed before EINTR elapsed_ms=${elapsed_ms(started)}')
-			return state.message()
+			return ProviderAttempt{
+				status:  200
+				message: state.message()
+			}
 		}
 		failure := provider_request_error(err.msg(), err.code())
 		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(failure, 300)}')
@@ -378,6 +473,15 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 	}
 	p.logger.debug('provider response status=${resp.status_code} elapsed_ms=${elapsed_ms(started)}')
 	if resp.status_code != 200 {
+		if retryable_status(resp.status_code) {
+			retry_after := resp.header.get(.retry_after) or { '' }
+			p.logger.warn('provider response status=${resp.status_code} retry_after=${retry_after} elapsed_ms=${elapsed_ms(started)}')
+			return ProviderAttempt{
+				status:      resp.status_code
+				body:        resp.body
+				retry_after: retry_after
+			}
+		}
 		p.logger.error('provider api error status=${resp.status_code} body=${log_preview(resp.body, 300)}')
 		return error(api_error_message(resp.status_code, resp.body))
 	}
@@ -395,7 +499,10 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 	}
 	if state.saw_event {
 		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} tool_calls=${state.tool_calls.len} elapsed_ms=${elapsed_ms(started)}')
-		return state.message()
+		return ProviderAttempt{
+			status:  resp.status_code
+			message: state.message()
+		}
 	}
 	// A provider that ignores `stream: true` still sends a complete JSON body.
 	// Decode it and emit the text once so the UI renders it like a stream.
@@ -411,5 +518,8 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 			text: msg.content
 		}
 	}
-	return msg
+	return ProviderAttempt{
+		status:  resp.status_code
+		message: msg
+	}
 }

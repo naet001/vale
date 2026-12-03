@@ -1,5 +1,42 @@
 module main
 
+fn test_retryable_status_matches_rate_limit_and_unavailable() {
+	assert retryable_status(429)
+	assert retryable_status(503)
+	assert !retryable_status(400)
+	assert !retryable_status(401)
+	assert !retryable_status(500)
+	assert !retryable_status(502)
+	assert !retryable_status(504)
+}
+
+fn test_retry_delay_grows_exponentially_and_caps() {
+	assert retry_delay_ms(0, '') == 1_000
+	assert retry_delay_ms(1, '') == 2_000
+	assert retry_delay_ms(2, '') == 4_000
+	assert retry_delay_ms(3, '') == 8_000
+	assert retry_delay_ms(10, '') == retry_max_delay_ms
+}
+
+fn test_retry_after_seconds_overrides_backoff_and_caps() {
+	assert retry_delay_ms(0, '7') == 7_000
+	assert retry_delay_ms(0, '0') == 0
+	assert retry_delay_ms(0, '999') == retry_max_delay_ms
+	assert retry_delay_ms(0, 'invalid') == 1_000
+	assert retry_delay_ms(0, '-1') == 1_000
+	assert retry_delay_ms(0, '') == 1_000
+}
+
+fn test_retry_wait_returns_when_cancelled() {
+	mut cancel := new_cancel_token()
+	cancel.cancel()
+	wait_for_retry(10_000, &cancel) or {
+		assert err.msg() == 'cancelled'
+		return
+	}
+	assert false, 'expected cancelled retry wait'
+}
+
 fn test_provider_only_accepts_eintr_after_done_marker() {
 	$if linux {
 		assert provider_response_complete_after_eintr(4, true)

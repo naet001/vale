@@ -138,7 +138,16 @@ a final unterminated event. If the body contains no SSE events at all, the
 provider decodes it as a normal chat completion and emits one `text_delta` with
 the full content, so servers that ignore `stream: true` still work. Non-200
 responses become an error string that includes the API's error message when one
-is present.
+is present. Responses with status 429 or 503 are retried up to four times, with
+1, 2, 4, then 8 seconds of exponential backoff (capped at 30 seconds). A numeric
+`Retry-After` value overrides the delay and is capped at 30 seconds. The wait is
+cancel-aware, and the TUI shows the retry status. HTTP-date `Retry-After` values
+are not parsed and use exponential backoff instead.
+
+Each retry creates a fresh request and stream state. Vale retries only an HTTP
+429 or 503 response, before any SSE body is consumed. It does not replay a
+network failure or a stream that fails after it starts, because the provider may
+already have accepted the request and returned tool calls.
 
 The client disables HTTP/2 and connection reuse for the streaming request,
 allows a two-minute read timeout, and caps copied progress at 1 MiB.
