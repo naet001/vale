@@ -123,14 +123,17 @@ start a new line. If a server returns a buffered response, `AgentReplyMsg`
 supplies the fallback text and steps, and the UI skips anything that already
 arrived as an event.
 
-Reasoning is shown as a per-request block. `thinking` opens a muted
-`◦ Thinking…` header; `reasoning_delta` streams a dim `│ ` body under it, capped
-to the last six wrapped lines. The first text delta, tool call, or `text_end`
-closes the block: the body is removed and the header becomes
-`◦ Thought for 12s` (or `<1s`, `1m 03s`, `1h 02m`). The duration is the token
-span between the first and last reasoning delta; requests without reasoning, and
-buffered responses, use the wall-clock time since `thinking` instead. A provider
-retry re-emits `thinking` but leaves the open block (and its timer) alone.
+Reasoning is shown as a per-request block. `thinking` opens a muted header with the
+status-bar's sand spinner in front (`⠁ Thinking…`, advancing every 80 ms tick);
+`reasoning_delta` streams a dim `│ ` body under it, capped to the last six
+wrapped lines. The first text delta, tool call, or `text_end` closes the block:
+the body is removed and the header becomes a static `◦ Thought for 12s` (or
+`<1s`, `1m 03s`, `1h 02m`). The spinner is a render-time prefix keyed on
+`think_line`, so the transcript keeps the plain `Thinking…` text. The duration is
+the token span between the first and last reasoning delta; requests without
+reasoning, and buffered responses, use the wall-clock time since `thinking`
+instead. A provider retry re-emits `thinking` but leaves the open block (and its
+timer) alone.
 Cancelling freezes the duration and then appends `turn cancelled`. Reasoning is
 display-only: it never enters `Agent.messages`, is never sent back to the
 provider, and is never logged.

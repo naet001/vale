@@ -560,6 +560,45 @@ fn test_thinking_block_streams_and_collapses() {
 	assert app.think_line == -1
 }
 
+fn test_open_thought_header_uses_the_spinner() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.spinner = 0
+	lines := app.render_lines(40)
+	assert lines[0].kind == .thinking
+	assert lines[0].text.starts_with(spinner_frames[0] + ' Thinking…')
+	assert app.transcript[0].text == 'Thinking…'
+
+	app.spinner = 5
+	lines2 := app.render_lines(40)
+	assert lines2[0].text.starts_with(spinner_frames[5] + ' Thinking…')
+	assert !lines2[0].text.starts_with('◦')
+}
+
+fn test_collapsed_thought_header_is_static() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .reasoning_delta
+		text: 'step'
+	})
+	app.finalize_thought()
+	app.spinner = 7
+	lines := app.render_lines(40)
+	assert lines.len == 1
+	assert lines[0].kind == .thinking
+	assert lines[0].text.starts_with('◦ Thought for ')
+	assert !lines[0].text.starts_with(spinner_frames[7])
+}
+
 fn test_thought_without_reasoning_uses_wall_clock() {
 	mut app := App{
 		busy: true

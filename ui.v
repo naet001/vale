@@ -994,7 +994,13 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			prefix := match line.kind {
 				.user { '› ' }
 				.assistant { '● ' }
-				.thinking { '◦ ' }
+				.thinking {
+					if idx == app.think_line {
+						spinner_frames[app.spinner % spinner_frames.len] + ' '
+					} else {
+						'◦ '
+					}
+				}
 				.reasoning { '│ ' }
 				.tool { '⚙ ' }
 				.tool_output { '  ' }

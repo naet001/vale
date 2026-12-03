@@ -30,9 +30,9 @@ terminal UI.
   history.
 - **streaming** — assistant text appears as it arrives, and tool calls show up
   as they run instead of waiting for the whole turn.
-- **thinking blocks** — reasoning streams under a `Thinking…` header, then
-  collapses to `Thought for 12s`. Reasoning never enters the model history or
-  the log.
+- **thinking blocks** — reasoning streams under an animated `Thinking…` header,
+  then collapses to `Thought for 12s`. Reasoning never enters the model history
+  or the log.
 - **steering** — type and press `Enter` while a turn runs; the message is
   injected before the next model request.
 - **cancellation** — `Ctrl+C` with an empty input cancels the turn after any
