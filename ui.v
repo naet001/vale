@@ -45,6 +45,8 @@ const spinner_frames = [
 const tick_interval = 80 * time.millisecond
 const fallback_width = 80
 const fallback_height = 24
+const page_scroll = 10
+const wheel_scroll = 3
 
 enum LineKind {
 	user
@@ -118,6 +120,8 @@ fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		cmd = app.handle_key(msg)
 	} else if msg is AgentReplyMsg {
 		cmd = app.handle_reply(msg)
+	} else if msg is bobatea.MouseMsg {
+		cmd = app.handle_mouse(msg)
 	} else if msg is TickMsg {
 		cmd = app.handle_tick()
 	}
@@ -563,27 +567,37 @@ fn (mut app App) max_transcript_top() int {
 }
 
 fn (mut app App) scroll_up() {
+	app.scroll_lines(-page_scroll)
+}
+
+fn (mut app App) scroll_down() {
+	app.scroll_lines(page_scroll)
+}
+
+// scroll_lines moves the transcript viewport by a signed number of lines and
+// recomputes follow, so page keys and the mouse wheel share one implementation.
+fn (mut app App) scroll_lines(lines int) {
+	if lines == 0 {
+		return
+	}
 	max_top := app.max_transcript_top()
 	mut top := if app.follow { max_top } else { app.scroll_pos }
-	top -= 10
+	top += lines
 	if top < 0 {
 		top = 0
+	} else if top > max_top {
+		top = max_top
 	}
 	app.scroll_pos = top
 	app.follow = top >= max_top
 }
 
-fn (mut app App) scroll_down() {
-	if app.follow {
-		return
+fn (mut app App) handle_mouse(msg bobatea.MouseMsg) bobatea.Cmd {
+	match msg.action {
+		.scroll_up { app.scroll_lines(-wheel_scroll) }
+		.scroll_down { app.scroll_lines(wheel_scroll) }
 	}
-	max_top := app.max_transcript_top()
-	mut top := app.scroll_pos + 10
-	if top > max_top {
-		top = max_top
-	}
-	app.scroll_pos = top
-	app.follow = top >= max_top
+	return bobatea.no_cmd
 }
 
 struct InputLayout {

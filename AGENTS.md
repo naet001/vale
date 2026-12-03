@@ -9,18 +9,19 @@ live in `docs/`.
 
 - V 0.5+ plus a C compiler. The `tcc` fallback warning during builds/tests is
   harmless.
-- `bobatea` is imported but **not declared in `v.mod`** (`dependencies: []`).
-  Install it once:
-  `v install --git https://git.catkin.dev/tauraamui/bobatea`
+- `bobatea` is a pinned git dependency declared in `v.mod` and locked by
+  `v.mod.lock`. Install it into this checkout before building:
+  `v install --locked --local`. That creates `./bobatea` (gitignored); do not
+  rely on a shared `~/.vmodules/bobatea`.
 - Build: `v -o vale .` (the `vale` binary is gitignored).
 - Run: `VALE_API_KEY=dummy VALE_MODEL=test v run .`. Without a working endpoint
   the TUI still starts and shows an error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
-  `v fmt -w .`
-  `v test .`
-- `v test .` compiles each `*_test.v` separately, so the first run is slow. No
+  `v fmt -w *.v`
+  `v test *.v`
+- `v test *.v` compiles each `*_test.v` separately, so the first run is slow. No
   network or API key is needed.
-- Run one test: `v test . -run-only test_name` (the flag is `-run-only`, not
+- Run one test: `v test *.v -run-only test_name` (the flag is `-run-only`, not
   `-run`). Run one file: `v test agent_test.v`.
 - The TUI needs a real terminal because bobatea queries its size. Use `tmux` for
   scripted checks; `script` is unreliable. See `docs/development.md`.
@@ -37,7 +38,8 @@ live in `docs/`.
   channel on every tick and again in `handle_reply`.
 - Editing, submit, scrolling, and mode toggling stay live while busy. `Enter`
   with text during a turn pushes onto `SteerQueue`; do not reintroduce a `busy`
-  guard that drops keys.
+  guard that drops keys. Mouse wheel events arrive as `bobatea.MouseMsg` and
+  share `scroll_lines` with `PgUp`/`PgDn`, so both keep the same follow state.
 - Keep the turn's shared state in the existing primitives: a `TurnEvent`
   channel for agent → UI updates, `SteerQueue` for UI → agent messages drained
   before each request, and a mutex-based `CancelToken` checked between chunks
@@ -81,8 +83,8 @@ live in `docs/`.
 
 ## Conventions
 
-- `v fmt -w .` before committing; `.v` files use tabs and LF.
+- `v fmt -w *.v` before committing; `.v` files use tabs and LF.
 - Conventional commits, one logical change each; every commit should compile and
-  pass `v test .` (`docs/development.md`).
+  pass `v test *.v` (`docs/development.md`).
 - Keep `docs/*.md` in sync with behavior; they are detailed and currently
   accurate.

@@ -44,7 +44,7 @@ fn main() {
 			text: 'log: ${logger.path} (${cfg.log_level})'
 		}
 	}
-	mut program := bobatea.new_program(mut app)
+	mut program := bobatea.new_program(mut app, mouse: true)
 	program.run() or {
 		logger.error('tui failed: ${err}')
 		panic(err)

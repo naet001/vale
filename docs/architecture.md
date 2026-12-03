@@ -113,8 +113,9 @@ transcript only needs readable text.
 
 The transcript is wrapped by rune count, not by word, which keeps wrapping
 predictable for code output. Scrolling up freezes the viewport; scrolling back
-to the bottom re-enables auto-follow. The cursor is positioned after all other
-drawing because bobatea flushes it without converting grid coordinates.
+to the bottom re-enables auto-follow. `PgUp`/`PgDn` move ten lines and the mouse
+wheel moves three; both share `scroll_lines`. The cursor is positioned after all
+other drawing because bobatea flushes it without converting grid coordinates.
 
 Streaming text is appended to one assistant line until `text_end`; tool calls
 start a new line. If a server returns a buffered response, `AgentReplyMsg`

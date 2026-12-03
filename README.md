@@ -39,12 +39,13 @@ terminal UI.
 
 ## Quick start
 
-Requirements: V 0.5 or newer, plus the `bobatea` TUI library.
+Requirements: V 0.5 or newer with project dependency lock support
+(`v install --locked --local`).
 
 ```sh
-v install --git https://git.catkin.dev/tauraamui/bobatea
+# from the repository root; installs the pinned bobatea checkout into ./bobatea
+v install --locked --local
 
-# from the repository root
 export VALE_API_KEY=sk-...
 export VALE_MODEL=gpt-4o-mini
 
@@ -102,11 +103,16 @@ recipe.
 | `Enter` | send the input; while a turn runs, queue it as steering |
 | `Ctrl+O` | insert a newline (`Alt+Enter` too, where the terminal reports it) |
 | `Tab` | toggle plan/build mode |
-| `PgUp` / `PgDn` | scroll the transcript |
+| `PgUp` / `PgDn` | scroll the transcript 10 lines |
+| Mouse wheel | scroll the transcript 3 lines |
 | `Esc` | clear the input |
 | `Ctrl+C` | clear the input; with an empty input, cancel the running turn |
 | `Ctrl+D` | quit, but only when the input is empty |
 | `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows |
+
+Mouse tracking is enabled so the wheel scrolls the transcript. Terminals route
+click-drag selection to vale while tracking is on; hold `Shift` while dragging
+to select text natively (the exact modifier is terminal-dependent).
 
 ## Documentation
 
@@ -126,8 +132,8 @@ inspection without side effects.
 ## Development
 
 ```sh
-v fmt -w .
-v test .
+v fmt -w *.v
+v test *.v
 ```
 
 See [docs/development.md](docs/development.md) for details.

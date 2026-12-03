@@ -475,6 +475,29 @@ fn test_page_up_and_down_follow_the_transcript() {
 	assert app.follow == true
 }
 
+fn test_mouse_wheel_scrolls_the_transcript_by_three_lines() {
+	mut app := App{
+		win_width:  40
+		win_height: 12
+	}
+	for i in 0 .. 20 {
+		app.transcript << Line{
+			kind: .user
+			text: 'line ${i}'
+		}
+	}
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .scroll_up
+	})
+	assert app.follow == false
+	assert app.scroll_pos == 10
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .scroll_down
+	})
+	assert app.follow == true
+	assert app.scroll_pos == 13
+}
+
 fn test_tick_advances_the_spinner_and_rearms() {
 	mut app := App{
 		busy: true

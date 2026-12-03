@@ -2,18 +2,24 @@
 
 ## Prerequisites
 
-- [V](https://vlang.io) 0.5 or newer (developed with 0.5.2).
-- The [bobatea](https://git.catkin.dev/tauraamui/bobatea) TUI library.
+- [V](https://vlang.io) 0.5 or newer (developed with 0.5.2), with project
+  dependency lock support (`v install --locked --local`).
+- The [bobatea](https://git.catkin.dev/tauraamui/bobatea) TUI library, pinned
+  as a git dependency in `v.mod`.
 - A C compiler. V falls back to `cc` if `tcc` is unavailable; the fallback
   warning is harmless.
 
-Install bobatea once:
+Install the pinned dependencies into this checkout:
 
 ```sh
-v install --git https://git.catkin.dev/tauraamui/bobatea
+v install --locked --local
 ```
 
-It is installed into `~/.vmodules/bobatea` and shared by other V projects.
+This clones `bobatea` into `./bobatea` (gitignored) at the revision recorded in
+`v.mod.lock`, so a checkout does not depend on a shared `~/.vmodules/bobatea`.
+To move the dependency forward, run `v update`, then commit the updated
+`v.mod.lock` with the code that needs it. The install fails if the locked
+revision is not yet on the bobatea remote; push bobatea before updating the lock.
 
 ## Zig port prerequisites
 
@@ -131,9 +137,12 @@ source patch to this Vale repository; it belongs in the V checkout.
 ## Tests
 
 ```sh
-v fmt -w .
-v test .
+v fmt -w *.v
+v test *.v
 ```
+
+Target the root sources explicitly: `.` would recurse into the gitignored
+`bobatea/` dependency as well.
 
 The suite is split by component:
 
@@ -150,8 +159,8 @@ The suite is split by component:
 Tests use temporary directories and a fake `Chatter`; they do not need network
 access or an API key. Config tests pass explicit paths to `load_config_from()` or
 set `XDG_CONFIG_HOME` to a temporary directory, so they never read your real
-config. `v test .` compiles each test file separately, so the first run can take
-a while.
+config. `v test *.v` compiles each test file separately, so the first run can
+take a while.
 
 ## Manual TUI checks
 
@@ -186,7 +195,9 @@ through the fallback path, so an existing mock server can stay as it is.
 
 With the app running in tmux, `send-keys` checks the interaction keys: `Enter`
 sends, `C-o` inserts a newline, `PageUp`/`PageDown` scroll, `C-c` clears a draft
-or cancels a running turn, and `C-d` quits when the input is empty. `Alt+Enter`
+or cancels a running turn, and `C-d` quits when the input is empty. The mouse
+wheel can be injected as an SGR sequence, for example `\x1b[<65;10;5M` for one
+notch down and `\x1b[<64;10;5M` for one notch up. `Alt+Enter`
 is often indistinguishable from a bare Escape at the terminal level, which is
 why `Ctrl+O` is the documented newline key.
 
@@ -245,15 +256,18 @@ The API key and Authorization header are never logged. Use
 ├── config.v        TOML and environment configuration
 ├── log.v           diagnostic logger
 ├── *_test.v        unit tests
+├── bobatea/        gitignored project-local dependency (v install --local)
 ├── docs/           documentation
-└── v.mod           module metadata
+├── v.mod           module metadata
+└── v.mod.lock      pinned dependency revisions
 ```
 
 ## Style
 
-- `v fmt -w .` before committing.
+- `v fmt -w *.v` before committing. Format only vale's sources: `.` would also
+  format the project-local `bobatea/` dependency.
 - Conventional commit messages, one logical change per commit.
-- Keep each commit compiling and passing `v test .`.
+- Keep each commit compiling and passing `v test *.v`.
 - Prefer small functions and explicit error strings over abstractions.
 - Tool errors are returned as text to the model; programming errors are not
   silently swallowed.

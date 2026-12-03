@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "modules": {
+        "https://git.catkin.dev/tauraamui/bobatea": {
+            "requested": "https://git.catkin.dev/tauraamui/bobatea",
+            "resolved": "v0.0.0-20261203111914-3f72335f1af3",
+            "revision": "3f72335f1af379c5eab7d968742987431f617322",
+            "url": "https://git.catkin.dev/tauraamui/bobatea",
+            "hash": "b35047ef3f1e5701ef0eb6aa1b00bb7e340b2789380957cd40d886b9a4d28220"
+        }
+    }
+}
