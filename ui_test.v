@@ -247,9 +247,9 @@ fn test_reply_cancel_is_an_info_line() {
 }
 
 fn test_cancelled_partial_assistant_message_is_markdown() {
-	mut app := App{busy: true}
-	app.handle_turn_event(TurnEvent{kind: .text_delta, text: '# Partial'})
-	app.handle_reply(AgentReplyMsg{result: TurnResult{error: 'cancelled'}})
+	mut app := App{ busy: true }
+	app.handle_turn_event(TurnEvent{ kind: .text_delta, text: '# Partial' })
+	app.handle_reply(AgentReplyMsg{ result: TurnResult{ error: 'cancelled' } })
 	assert app.transcript.len == 2
 	assert app.transcript[0].text == '# Partial'
 	assert app.transcript[0].markdown
@@ -332,8 +332,8 @@ fn test_reply_does_not_duplicate_streamed_text() {
 }
 
 fn test_fallback_response_is_markdown() {
-	mut app := App{busy: true}
-	app.handle_reply(AgentReplyMsg{result: TurnResult{text: '**ready**'}})
+	mut app := App{ busy: true }
+	app.handle_reply(AgentReplyMsg{ result: TurnResult{ text: '**ready**' } })
 	assert app.transcript.len == 1
 	assert app.transcript[0].markdown
 	lines := app.render_lines(40)
