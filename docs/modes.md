@@ -14,8 +14,9 @@ unchanged when you switch.
 Plan mode is for inspection and planning. It is read-only.
 
 - The only tool offered to the model is `read`.
-- The system prompt tells the model to inspect the project and produce a short,
-  concrete plan, and that it cannot write files or run commands.
+- The system prompt tells the model to inspect relevant files, identify
+  requirements and constraints, check the plan against the architecture, and
+  include suitable tests. It also says to state assumptions and blockers.
 - As a second layer of defense, the agent refuses to execute any non-`read`
   tool call in plan mode, even if a model returns one anyway. The refusal is
   returned as a tool result:
@@ -34,8 +35,9 @@ absent from the API request, and the executor rejects them.
 Build mode is the default. It is for making changes.
 
 - `read`, `write`, and `bash` are all offered.
-- The system prompt tells the model to inspect files, make changes, verify its
-  work, and keep replies short.
+- The system prompt guides the model to inspect current behavior, make the
+  smallest safe change, consider edge cases, add tests when needed, verify the
+  result, and report changes and remaining issues.
 - `write` and `bash` execute immediately. There is no approval prompt and no
   dry-run step. In particular, a `bash` call can do anything the user's shell
   can do.
@@ -70,13 +72,15 @@ mode.
 
 ## Prompt text
 
-The prompts are intentionally short. They live in `system_prompt(mode)` in
-`agent.v`:
+The prompts live in `system_prompt(mode)` in `agent.v`. Both ask the model to
+reason privately and not expose its chain-of-thought.
 
-- **plan** — "You are vale, a coding agent running in PLAN mode. Inspect
-  the project with the read tool and produce a clear, step-by-step plan. You
-  cannot write files or run commands in plan mode. Do not claim you made
-  changes. Keep the plan short and concrete."
-- **build** — "You are vale, a coding agent running in BUILD mode. Use read
-  to inspect files, write to create or edit files, and bash to run commands.
-  Work in small steps and verify your changes. Keep replies short."
+- **plan** — inspect relevant files, identify requirements, constraints, and
+  edge cases, then check a short, ordered plan against the architecture. Include
+  relevant files, decisions, tests, assumptions, and blockers. Use only `read`;
+  never write files, execute shell commands, or claim implementation or tests.
+- **build** — inspect current behavior, define the smallest safe change, and
+  implement it with available tools. Avoid unrelated changes; add tests when
+  needed; run relevant checks; fix issues introduced by the change. Report what
+  changed, files modified, verification, and remaining issues. Do not perform
+  destructive actions, deployments, or external side effects without approval.
