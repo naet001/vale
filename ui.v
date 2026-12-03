@@ -67,8 +67,8 @@ mut:
 }
 
 struct App {
-	cfg Config
 mut:
+	cfg           Config
 	state         &AgentState = unsafe { nil }
 	mode          Mode        = .build
 	transcript    []Line
@@ -121,9 +121,55 @@ fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	return copy_app(app), cmd
 }
 
+fn current_reasoning_effort(cfg Config) string {
+	if cfg.effort != unsafe { nil } {
+		return cfg.effort.get()
+	}
+	if cfg.reasoning_effort != '' {
+		return cfg.reasoning_effort
+	}
+	return default_reasoning_effort
+}
+
+fn (mut app App) cycle_reasoning_effort() {
+	if app.cfg.reasoning_effort_levels.len == 0 {
+		return
+	}
+	current := if app.cfg.effort == unsafe { nil } {
+		app.cfg.reasoning_effort
+	} else {
+		app.cfg.effort.get()
+	}
+	mut index := app.cfg.reasoning_effort_levels.index(current)
+	if index < 0 {
+		index = 0
+	}
+	next := app.cfg.reasoning_effort_levels[(index + 1) % app.cfg.reasoning_effort_levels.len]
+	if app.cfg.effort == unsafe { nil } {
+		app.cfg.effort = new_effort_selection(next)
+	} else {
+		app.cfg.effort.set(next)
+	}
+	app.cfg.reasoning_effort = next
+	app.cfg.logger.info('reasoning effort changed to ${next}')
+	save_reasoning_effort(app.cfg.reasoning_effort_path, next) or {
+		warning := 'Could not save reasoning effort: ${err.msg()}'
+		app.cfg.logger.warn(warning)
+		app.transcript << Line{
+			kind: .info
+			text: 'warning: ${warning}'
+		}
+	}
+}
+
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
-	key := msg.string()
-	match key {
+	mut key_name := msg.string()
+	key_name = if msg.alt && key_name == 'tab' { 'alt+tab' } else { key_name }
+	match key_name {
+		'alt+tab' {
+			app.cycle_reasoning_effort()
+			return bobatea.no_cmd
+		}
 		'ctrl+d' {
 			if app.input.len == 0 {
 				app.cfg.logger.info('ui quit')
@@ -163,7 +209,7 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 
 	// Editing stays live while a turn runs, so the user can type a steer or a
 	// follow-up without waiting for the model to finish.
-	match key {
+	match key_name {
 		'ctrl+o', 'alt+enter' {
 			app.insert_runes([`\n`])
 		}
@@ -634,7 +680,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		g: 140
 		b: 140
 	})
-	ctx.draw_text(15, 0, 'model: ${app.cfg.model}')
+	ctx.draw_text(15, 0, 'model: ${app.cfg.model} · effort: ${current_reasoning_effort(app.cfg)}')
 	ctx.reset_color()
 
 	layout := app.input_layout()
@@ -696,11 +742,12 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		b: 110
 	})
 	status_mode := if app.mode == .plan { 'plan' } else { 'build' }
+	effort_str := current_reasoning_effort(app.cfg)
 	mut status := if app.busy {
 		frame := spinner_frames[app.spinner % spinner_frames.len]
-		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel'
+		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel · effort=${effort_str}'
 	} else {
-		'${status_mode} · enter send · ctrl+o newline · tab mode · pgup/pgdn · ctrl+d quit'
+		'${status_mode} · enter send · ctrl+o newline · tab mode · alt+tab effort(${effort_str}) · pgup/pgdn · ctrl+d quit'
 	}
 	if !app.follow {
 		status += ' · ↑ scrolled'

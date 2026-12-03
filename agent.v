@@ -330,8 +330,7 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 			}
 			failed := tool_result_failed(result.content)
 			if failed {
-				a.cfg.logger.warn('tool error name=${call.function.name} result_chars=${result.content.len} elapsed_ms=${elapsed_ms(tool_started)} preview=${log_preview(result.content,
-					300)}')
+				a.cfg.logger.warn('tool error name=${call.function.name} result_chars=${result.content.len} elapsed_ms=${elapsed_ms(tool_started)} preview=${log_preview(result.content, 300)}')
 			} else {
 				a.cfg.logger.info('tool done name=${call.function.name} result_chars=${result.content.len} elapsed_ms=${elapsed_ms(tool_started)}')
 			}

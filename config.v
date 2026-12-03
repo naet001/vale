@@ -1,11 +1,15 @@
 module main
 
+import json2
 import os
 import strconv
+import sync
 import toml
 
 const default_base_url = 'https://api.openai.com/v1'
 const default_max_steps = 500
+const default_reasoning_effort = 'medium'
+const default_reasoning_effort_levels = ['low', 'medium', 'high']
 const config_dir_name = 'vale'
 const config_file_name = 'config.toml'
 
@@ -17,16 +21,56 @@ struct Config {
 	log_level string
 	log_file  string
 mut:
-	logger Logger
+	logger                   Logger
+	reasoning_effort         string
+	reasoning_effort_levels  []string
+	reasoning_effort_warning string
+	reasoning_effort_path    string
+	effort                   &EffortSelection = unsafe { nil }
+}
+
+@[heap]
+struct EffortSelection {
+mut:
+	mu      &sync.Mutex = sync.new_mutex()
+	current string
+}
+
+fn new_effort_selection(current string) &EffortSelection {
+	return &EffortSelection{
+		current: current
+	}
+}
+
+fn (e &EffortSelection) get() string {
+	if e == unsafe { nil } {
+		return default_reasoning_effort
+	}
+	e.mu.lock()
+	defer {
+		e.mu.unlock()
+	}
+	return e.current
+}
+
+fn (mut e EffortSelection) set(value string) {
+	e.mu.lock()
+	e.current = value
+	e.mu.unlock()
 }
 
 struct FileConfig {
-	model     string
-	base_url  string
-	api_key   string
-	max_steps int = -1
-	log_level string
-	log_file  string
+mut:
+	model                              string
+	base_url                           string
+	api_key                            string
+	max_steps                          int = -1
+	log_level                          string
+	log_file                           string
+	reasoning_effort                   string
+	reasoning_effort_levels            []string
+	reasoning_effort_override          bool
+	reasoning_effort_levels_configured bool
 }
 
 fn config_path() string {
@@ -46,17 +90,76 @@ fn load_file_config(path string) !FileConfig {
 		msg := err.msg().replace('\n', ' ').replace('\r', ' ')
 		return error('invalid config ${path}: ${msg}')
 	}
-	allowed := ['api_key', 'base_url', 'log_file', 'log_level', 'max_steps', 'model']
+	allowed := ['api_key', 'base_url', 'log_file', 'log_level', 'max_steps', 'model', 'reasoning_effort',
+		'reasoning_effort_levels', 'reasoning_effort_override']
 	raw := doc.to_any().as_map()
 	for key in raw.keys() {
 		if key !in allowed {
 			return error('unknown config key `${key}` in ${path} (allowed: ${allowed.join(', ')})')
 		}
 	}
-	return doc.decode[FileConfig]() or {
+	mut file := doc.decode[FileConfig]() or {
 		msg := err.msg().replace('\n', ' ').replace('\r', ' ')
 		return error('invalid config ${path}: ${msg}')
 	}
+	file.reasoning_effort_levels_configured = 'reasoning_effort_levels' in raw.keys()
+	return file
+}
+
+fn normalize_effort_levels(levels []string) []string {
+	mut normalized := []string{}
+	for level in levels {
+		value := level.trim_space()
+		if value != '' && value !in normalized {
+			normalized << value
+		}
+	}
+	return normalized
+}
+
+fn set_toml_value_line(lines []string, key string, value string) []string {
+	mut updated := lines.clone()
+	line := '${key} = ${value}'
+	for i, existing in updated {
+		trimmed := existing.trim_space()
+		if trimmed.starts_with('${key} =') {
+			updated[i] = line
+			return updated
+		}
+	}
+	updated << line
+	return updated
+}
+
+fn set_toml_string_line(lines []string, key string, value string) []string {
+	return set_toml_value_line(lines, key, json2.encode(value))
+}
+
+fn save_reasoning_effort(path string, effort string) ! {
+	if path == '' {
+		return error('config path is unavailable')
+	}
+	parent := os.dir(path)
+	os.mkdir_all(parent) or { return error('cannot create config directory ${parent}: ${err}') }
+	mut lines := []string{}
+	if os.exists(path) {
+		contents := os.read_file(path) or { return error('cannot read config ${path}: ${err}') }
+		lines = contents.split_into_lines()
+	}
+	lines = set_toml_string_line(lines, 'reasoning_effort', effort)
+	lines = set_toml_value_line(lines, 'reasoning_effort_override', 'true')
+	content := lines.join('\n') + '\n'
+	temp_path := '${path}.tmp-${os.getpid()}'
+	os.write_file(temp_path, content) or { return error('cannot write config ${temp_path}: ${err}') }
+	os.chmod(temp_path, 0o600) or {
+		os.rm(temp_path) or {}
+		return error('cannot restrict config permissions ${temp_path}: ${err}')
+	}
+	os.rename(temp_path, path) or {
+		os.rm(temp_path) or {}
+		return error('cannot replace config ${path}: ${err}')
+	}
+	os.chmod(path, 0o600) or { return error('cannot restrict config permissions ${path}: ${err}') }
 }
 
 fn load_config() !Config {
@@ -133,12 +236,40 @@ fn load_config_from(path string) !Config {
 		log_file = file.log_file.trim_space()
 	}
 
+	levels := if file.reasoning_effort_levels_configured {
+		normalize_effort_levels(file.reasoning_effort_levels)
+	} else {
+		default_reasoning_effort_levels.clone()
+	}
+	if levels.len == 0 {
+		return error('reasoning_effort_levels in ${path} must contain at least one non-empty value')
+	}
+	mut effort := default_reasoning_effort
+	if os.getenv('VALE_REASONING_EFFORT').trim_space() != '' {
+		effort = os.getenv('VALE_REASONING_EFFORT').trim_space()
+	}
+	if file.reasoning_effort_override && file.reasoning_effort.trim_space() != '' {
+		effort = file.reasoning_effort.trim_space()
+	} else if os.getenv('VALE_REASONING_EFFORT').trim_space() == '' && file.reasoning_effort.trim_space() != '' {
+		effort = file.reasoning_effort.trim_space()
+	}
+	mut effort_warning := ''
+	if effort !in levels {
+		effort_warning = 'reasoning effort `${effort}` is not in configured levels; using `${levels[0]}`'
+		effort = levels[0]
+	}
+
 	return Config{
-		api_key:   api_key
-		base_url:  base_url
-		model:     model
-		max_steps: max_steps
-		log_level: log_level
-		log_file:  log_file
+		api_key:                  api_key
+		base_url:                 base_url
+		model:                    model
+		max_steps:                max_steps
+		log_level:                log_level
+		log_file:                 log_file
+		reasoning_effort:         effort
+		reasoning_effort_levels:  levels
+		reasoning_effort_warning: effort_warning
+		reasoning_effort_path:    path
+		effort:                   new_effort_selection(effort)
 	}
 }

@@ -10,6 +10,7 @@ fn clear_config_env() {
 		'VALE_MODEL',
 		'VALE_BASE_URL',
 		'VALE_MAX_STEPS',
+		'VALE_REASONING_EFFORT',
 		'VALE_LOG_LEVEL',
 		'VALE_LOG_FILE',
 		'XDG_CONFIG_HOME',
@@ -71,6 +72,104 @@ fn test_config_requires_a_model() {
 		return
 	}
 	assert false, 'expected load_config to fail without a model'
+}
+
+fn test_config_defaults_reasoning_effort_and_cycles() {
+	clear_config_env()
+	os.setenv('VALE_API_KEY', 'sk-test', true)
+	os.setenv('VALE_MODEL', 'test-model', true)
+	defer {
+		clear_config_env()
+	}
+
+	cfg := load_config_from('') or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.reasoning_effort == 'medium'
+	assert cfg.reasoning_effort_levels == ['low', 'medium', 'high']
+}
+
+fn test_config_normalizes_effort_list_and_uses_env_effort() {
+	clear_config_env()
+	dir := config_temp_dir('effort-normalize')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "file-model"\napi_key = "file-key"\n' +
+		'reasoning_effort_levels = [" low ", "", "medium", "low", "high"]\n' +
+		'reasoning_effort = "high"\n')
+	os.setenv('VALE_REASONING_EFFORT', ' low ', true)
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.reasoning_effort_levels == ['low', 'medium', 'high']
+	assert cfg.reasoning_effort == 'low'
+}
+
+fn test_config_saved_effort_override_beats_environment() {
+	clear_config_env()
+	dir := config_temp_dir('effort-saved')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "m"\napi_key = "k"\n' +
+		'reasoning_effort = "high"\nreasoning_effort_override = true\n')
+	os.setenv('VALE_REASONING_EFFORT', 'low', true)
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.reasoning_effort == 'high'
+}
+
+fn test_config_saved_override_beats_effort_env_and_stale_value_falls_back() {
+	clear_config_env()
+	dir := config_temp_dir('effort-override')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "file-model"\napi_key = "file-key"\n' +
+		'reasoning_effort_levels = ["custom-a", "custom-b"]\n' +
+		'reasoning_effort = "stale"\nreasoning_effort_override = true\n')
+	os.setenv('VALE_REASONING_EFFORT', 'high', true)
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.reasoning_effort == 'custom-a'
+	assert cfg.reasoning_effort_warning != ''
+}
+
+fn test_save_reasoning_effort_preserves_other_config_and_round_trips() {
+	dir := config_temp_dir('effort-save')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, '# keep this comment\nmodel = "m"\napi_key = "k"\n')
+
+	save_reasoning_effort(path, 'high') or {
+		assert false, err.msg()
+		return
+	}
+	contents := os.read_file(path) or { panic(err) }
+	assert contents.contains('# keep this comment')
+	assert contents.contains('model = "m"')
+	assert contents.contains('reasoning_effort = "high"')
+	assert contents.contains('reasoning_effort_override = true')
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.reasoning_effort == 'high'
 }
 
 fn test_config_applies_defaults() {

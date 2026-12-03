@@ -1,7 +1,8 @@
 # Configuration
 
 vale reads configuration from an optional TOML file and from environment
-variables. Both are read once at startup; later changes are ignored.
+variables. Both are read at startup. Most changes require a restart; reasoning
+effort can also be cycled during a run.
 
 ## Config file
 
@@ -20,13 +21,17 @@ api_key = "sk-..."
 max_steps = 500
 log_level = "info"
 log_file = "~/.local/state/vale/vale.log"
+reasoning_effort = "medium"
+reasoning_effort_levels = ["low", "medium", "high"]
 ```
 
 All keys are optional. A missing file is normal: vale runs with environment
-variables and defaults. vale never creates or rewrites the file, and it does not
-look for a project-local config file.
+variables and defaults. Vale creates or updates the config file when the user
+cycles reasoning effort with Alt+Tab; other settings are left unchanged. It does
+not look for a project-local config file.
 
-The file may contain an API key in plain text. Restrict it:
+Cycling writes the config with mode `0600`, including when the file is
+created. The file may contain an API key in plain text. Restrict it:
 
 ```sh
 chmod 600 ~/.config/vale/config.toml
@@ -37,13 +42,15 @@ Using environment variables keeps the secret out of the file entirely.
 ### File rules
 
 - Only the top-level keys `model`, `base_url`, `api_key`, `max_steps`,
-  `log_level`, and `log_file` are allowed. Any other key stops startup with an
-  error, which catches typos.
+  `log_level`, `log_file`, `reasoning_effort`, `reasoning_effort_levels`, and
+  the internal `reasoning_effort_override` marker are allowed. Any other key
+  stops startup with an error, which catches typos.
 - A file that exists but cannot be parsed stops startup with the path and the
   TOML error.
-- Types are handled by V's TOML decoder. There is no additional type-validation
-  layer, so use the obvious types: strings for the three string keys, an
-  integer for `max_steps`.
+- Types are handled by V's TOML decoder. Use strings for `model`, `base_url`,
+  `api_key`, `log_level`, `log_file`, and `reasoning_effort`; use integers for
+  `max_steps`, a list of strings for `reasoning_effort_levels`, and a boolean
+  for the internal `reasoning_effort_override` marker.
 - Values are literal. `${VAR}` expansion is not performed inside the file.
 - Empty strings count as unset and fall through to environment variables and
   defaults.
@@ -57,6 +64,7 @@ Using environment variables keeps the secret out of the file entirely.
 | `VALE_MODEL` | yes | — | Model name sent in each request |
 | `VALE_BASE_URL` | no | `https://api.openai.com/v1` | Base URL of the API |
 | `VALE_MAX_STEPS` | no | `500` | Maximum model round trips per turn |
+| `VALE_REASONING_EFFORT` | no | `medium` | Initial reasoning effort, unless an interactive override was saved |
 | `VALE_LOG_LEVEL` | no | `info` | `off`, `error`, `warn`, `info`, or `debug` |
 | `VALE_LOG_FILE` | no | XDG state path | Where the diagnostic log is written |
 
@@ -68,7 +76,7 @@ An empty environment variable counts as unset.
 
 ## Precedence
 
-Each setting is resolved independently:
+Each setting is resolved independently. Effort cycles with Alt+Tab (the key modifier preserved by the current TUI dependency); the selection appears in the header and applies to the next model request. After a cycle, Vale saves the selected value and an override marker to the config file, which makes that saved selection win over `VALE_REASONING_EFFORT` on later launches. If the saved/current value is absent from `reasoning_effort_levels`, Vale uses the first normalized level and reports a warning.
 
 | Setting | First | Then | Then |
 | --- | --- | --- | --- |
@@ -78,6 +86,9 @@ Each setting is resolved independently:
 | `max_steps` | `VALE_MAX_STEPS` | file `max_steps` | `500` |
 | `log_level` | `VALE_LOG_LEVEL` | file `log_level` | `info` |
 | `log_file` | `VALE_LOG_FILE` | file `log_file` | XDG state path |
+| `reasoning_effort` | saved interactive override | `VALE_REASONING_EFFORT` | file value, then `medium` |
+
+`reasoning_effort_levels` defaults to `["low", "medium", "high"]`. Entries are trimmed and blank or duplicate values are removed while preserving order. If the resulting list is empty, startup fails.
 
 So the file can hold your usual defaults while a single run overrides them:
 
@@ -188,8 +199,8 @@ another step that sends the results back. The limit prevents runaway loops.
 
 ## Conversation state
 
-vale never writes the conversation, transcript, or config to disk. They live in
-memory and reset when vale exits. Starting vale in a different directory changes
+vale never writes the conversation or transcript to disk. They live in memory
+and reset when vale exits. Starting vale in a different directory changes
 the working directory for relative paths and shell commands, but not any stored
 state.
 

@@ -1,9 +1,9 @@
 # Architecture
 
 vale is a single V module (`main`) split across a few files. There is no
-framework beyond bobatea, and no persistence: the conversation lives in memory
-for the lifetime of the process. The optional diagnostic log is the only file
-vale writes on its own; the tools can write wherever the model asks.
+framework beyond bobatea. Conversation state lives in memory for the lifetime of
+the process. Vale also saves reasoning-effort changes to its config file and can
+write an optional diagnostic log; tools can write wherever the model asks.
 
 ## Components
 
@@ -79,6 +79,9 @@ scrolling, mode toggling, and `Enter` remain live while `busy` is true:
   immediately. The running loop drains the queue before its next model request.
 - `Ctrl+C` with an empty input sets the shared `CancelToken`.
 - `Tab` changes the mode for the next turn only.
+- `Alt+Tab` cycles the configured reasoning effort. The shared selection is read
+  when each model request starts, so a change during a turn applies to its next
+  request. Vale saves the selection in the config file.
 
 Cancellation is cooperative. The turn checks the token between stream chunks,
 before requests, and before and after each tool. A tool that is already running
@@ -120,10 +123,11 @@ arrived as an event.
 
 ## HTTP layer
 
-`Provider.chat` builds a JSON request with `model`, `messages`, `stream: true`,
-and the mode's `tools`, and POSTs it to `${base_url}/chat/completions`. The
-response is consumed through `http.Request.on_progress_body`, which receives
-SSE chunks as they arrive:
+`Provider.chat` builds a JSON request with `model`, `messages`, the current
+`reasoning_effort`, `stream: true`, and the mode's `tools`, and POSTs it to
+`${base_url}/chat/completions`. It reads the current effort at the start of each
+request. The response is consumed through `http.Request.on_progress_body`, which
+receives SSE chunks as they arrive:
 
 - `delta.content` is emitted immediately as `text_delta`,
 - `delta.tool_calls` fragments are accumulated by index until the stream ends,

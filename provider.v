@@ -13,6 +13,7 @@ struct Provider {
 	api_key  string
 	model    string
 	logger   Logger
+	effort   &EffortSelection = unsafe { nil }
 }
 
 fn new_provider(cfg Config) Provider {
@@ -21,14 +22,16 @@ fn new_provider(cfg Config) Provider {
 		api_key:  cfg.api_key
 		model:    cfg.model
 		logger:   cfg.logger
+		effort:   cfg.effort
 	}
 }
 
 struct ChatRequest {
-	model    string
-	messages []ChatMessage
-	tools    []ToolDef @[omitempty]
-	stream   bool      @[omitempty]
+	model            string
+	messages         []ChatMessage
+	tools            []ToolDef @[omitempty]
+	stream           bool      @[omitempty]
+	reasoning_effort string
 }
 
 struct ChatMessage {
@@ -120,19 +123,20 @@ struct StreamFunction {
 }
 
 fn encode_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_stream(model, messages, tools, false)
+	return encode_chat_request_with_effort(model, messages, tools, false, default_reasoning_effort)
 }
 
 fn encode_stream_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_stream(model, messages, tools, true)
+	return encode_chat_request_with_effort(model, messages, tools, true, default_reasoning_effort)
 }
 
-fn encode_chat_request_with_stream(model string, messages []ChatMessage, tools []ToolDef, stream bool) string {
+fn encode_chat_request_with_effort(model string, messages []ChatMessage, tools []ToolDef, stream bool, effort string) string {
 	return json2.encode(ChatRequest{
-		model:    model
-		messages: messages
-		tools:    tools
-		stream:   stream
+		model:            model
+		messages:         messages
+		tools:            tools
+		stream:           stream
+		reasoning_effort: effort
 	}, escape_unicode: true, time_as_unix: true)
 }
 
@@ -338,8 +342,9 @@ fn provider_request_error(message string, code int) string {
 
 fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ChatMessage {
 	started := time.now()
-	body := encode_stream_chat_request(p.model, messages, tools)
-	p.logger.debug('provider request model=${p.model} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len}')
+	effort := p.effort.get()
+	body := encode_chat_request_with_effort(p.model, messages, tools, true, effort)
+	p.logger.debug('provider request model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len}')
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)
 	req.add_header(.authorization, 'Bearer ${p.api_key}')
 	req.add_header(.content_type, 'application/json')

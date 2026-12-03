@@ -3,6 +3,7 @@
 vale has two modes. The current mode is shown in the header (`[PLAN]` or
 `[BUILD]`) and at the start of the bottom status line. It is switched with
 `Tab`. Terminals report Tab as `Ctrl+I`, so both spellings toggle the mode.
+Use `Alt+Tab` to cycle the reasoning effort; this does not change the mode.
 
 The mode affects two things: the system prompt sent to the model and the set of
 tools offered in the request. The transcript and the model history carry over
@@ -46,7 +47,13 @@ you only want analysis.
 
 ```
 Tab          plan → build → plan → …
+Alt+Tab      cycle configured reasoning effort
 ```
+
+Effort levels and the startup default are set in the config file. A new effort
+value applies to the next model request, including the next request in a running
+turn, and Vale saves the selection for later runs. See
+[configuration](configuration.md#precedence) for details.
 
 Switching does not reset anything:
 

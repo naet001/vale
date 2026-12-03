@@ -50,6 +50,14 @@ fn test_encode_chat_request_includes_tools() {
 	assert body.contains('"name":"read"')
 	assert body.contains('"required":["path"]')
 	assert !body.contains('"stream"')
+
+	effort_body := encode_chat_request_with_effort('test-model', [
+		ChatMessage{
+			role:    'user'
+			content: 'hi'
+		},
+	], tools, false, 'high')
+	assert effort_body.contains('"reasoning_effort":"high"')
 }
 
 fn test_encode_stream_chat_request_asks_for_streaming() {

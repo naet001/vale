@@ -37,6 +37,31 @@ fn test_tab_toggles_mode() {
 	assert app.mode == .build
 }
 
+fn test_alt_tab_cycles_effort_without_changing_mode() {
+	mut app := App{
+		cfg: Config{
+			reasoning_effort:        'medium'
+			reasoning_effort_levels: ['low', 'medium', 'high']
+		}
+	}
+	app.handle_key(bobatea.KeyMsg{
+		alt:    true
+		runes:  'tab'.runes()
+		k_type: .special
+	})
+	assert app.cfg.effort.get() == 'high'
+	assert app.mode == .build
+	app.handle_key(bobatea.KeyMsg{
+		alt:    true
+		runes:  'tab'.runes()
+		k_type: .special
+	})
+	assert app.cfg.effort.get() == 'low'
+	app.handle_key(key('tab'))
+	assert app.mode == .plan
+	assert app.cfg.effort.get() == 'low'
+}
+
 fn test_ctrl_i_toggles_mode_like_tab() {
 	mut app := App{}
 	app.handle_key(key('ctrl+i'))
