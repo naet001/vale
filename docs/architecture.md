@@ -119,9 +119,13 @@ wheel moves three; both share `scroll_lines`. The cursor is positioned after all
 other drawing because bobatea flushes it without converting grid coordinates.
 
 Streaming text is appended to one assistant line until `text_end`; tool calls
-start a new line. If a server returns a buffered response, `AgentReplyMsg`
-supplies the fallback text and steps, and the UI skips anything that already
-arrived as an event.
+start a new line. Tool headers render as a capitalized label with the primary
+argument in parentheses — `Read (main.v)`, `Write (out.txt)`,
+`Bash (git status)` — with the summary capped at 60 runes. Tool output is
+wrapped to the transcript width and capped at 20 rows: the first 12 and last 7
+wrapped rows are shown, separated by a `… N lines omitted` marker. If a server
+returns a buffered response, `AgentReplyMsg` supplies the fallback text and
+steps, and the UI skips anything that already arrived as an event.
 
 Reasoning is shown as a per-request block. `thinking` opens a muted header with the
 status-bar's sand spinner in front (`⠁ Thinking…`, advancing every 80 ms tick);

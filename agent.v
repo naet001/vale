@@ -296,11 +296,12 @@ fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 			}
 		}
 		tools := tool_defs_for(mode)
-		a.cfg.logger.info('request step=${step + 1} messages=${a.messages.len} tools=${agent_tool_names(tools)}')
+		a.cfg.logger.info('request step=${step + 1} messages=${a.messages.len} tools=${agent_tool_names(tools)} reasoning_effort=${a.cfg.reasoning_effort}')
+		request_started := time.now()
 		a.emit(TurnEvent{
 			kind: .thinking
 		})
-		request_started := time.now()
+		a.cfg.logger.debug('agent emitted thinking event step=${step + 1} elapsed_ms=${elapsed_ms(request_started)}')
 		reply := a.chatter.chat(a.messages, tools, a.events, &a.cancel) or {
 			a.emit(TurnEvent{
 				kind: .text_end

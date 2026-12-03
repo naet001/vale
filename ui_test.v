@@ -308,10 +308,35 @@ fn test_tool_events_are_rendered() {
 	})
 	assert app.transcript.len == 2
 	assert app.transcript[0].kind == .tool
-	assert app.transcript[0].text == 'read {"path":"main.v"}'
+	assert app.transcript[0].text == 'Read (main.v)'
 	assert app.transcript[1].kind == .tool_output
 	assert app.transcript[1].text == 'module main'
 	assert app.turn_tools == 1
+}
+
+fn test_format_tool_call_uses_primary_argument() {
+	assert format_tool_call('read', '{"path":"main.v"}') == 'Read (main.v)'
+	assert format_tool_call('write', '{"path":"out.txt","content":"hello"}') == 'Write (out.txt)'
+	assert format_tool_call('bash', '{"command":"git status --short"}') == 'Bash (git status --short)'
+}
+
+fn test_format_tool_call_handles_missing_or_invalid_args() {
+	assert format_tool_call('read', '') == 'Read'
+	assert format_tool_call('read', 'not json') == 'Read (not json)'
+	assert format_tool_call('read', '{}') == 'Read'
+	assert format_tool_call('', '') == 'Tool'
+}
+
+fn test_format_tool_call_truncates_long_summary() {
+	command := 'echo ' + 'a'.repeat(100)
+	formatted := format_tool_call('bash', '{"command":"${command}"}')
+	assert formatted.starts_with('Bash (echo aaaa')
+	assert formatted.ends_with('…)')
+	assert formatted.runes().len == 67
+}
+
+fn test_format_tool_call_flattens_newlines() {
+	assert format_tool_call('bash', '{"command":"echo one\\necho two"}') == 'Bash (echo one echo two)'
 }
 
 fn test_reply_does_not_duplicate_streamed_text() {
@@ -352,6 +377,53 @@ fn test_reply_starts_a_follow_up_for_a_late_steer() {
 	})
 	assert cmd is bobatea.BatchCmd
 	assert app.busy == true
+}
+
+fn test_tool_output_truncates_head_and_tail() {
+	mut parts := []string{}
+	for i in 0 .. 40 {
+		parts << 'line ${i}'
+	}
+	mut app := App{}
+	app.transcript << Line{
+		kind: .tool_output
+		text: parts.join('\n')
+	}
+	lines := app.render_lines(80)
+	assert lines.len == 20
+	assert lines[0].text == '  line 0'
+	assert lines[11].text == '  line 11'
+	assert lines[12].text == '  … 21 lines omitted'
+	assert lines[13].text == '  line 33'
+	assert lines[19].text == '  line 39'
+}
+
+fn test_tool_output_under_limit_renders_fully() {
+	mut app := App{}
+	app.transcript << Line{
+		kind: .tool_output
+		text: 'one\ntwo'
+	}
+	lines := app.render_lines(80)
+	assert lines.len == 2
+	assert lines[0].text == '  one'
+	assert lines[1].text == '  two'
+}
+
+fn test_tool_output_wraps_before_truncating() {
+	mut parts := []string{}
+	for _ in 0 .. 8 {
+		parts << 'abcdefghij'
+	}
+	mut app := App{}
+	app.transcript << Line{
+		kind: .tool_output
+		text: parts.join('\n')
+	}
+	lines := app.render_lines(6)
+	assert lines.len == 20
+	assert lines[0].text == '  abcd'
+	assert lines[12].text == '  … 5 lines omitted'
 }
 
 fn test_wrap_text_splits_long_lines() {

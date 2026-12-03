@@ -349,7 +349,7 @@ fn (mut s SseState) handle_event(data string) ! {
 	if payload == '[DONE]' {
 		s.saw_event = true
 		s.done = true
-		s.logger.debug('sse done events=${s.event_count}')
+		s.logger.debug('sse done events=${s.event_count} total_reasoning_chars=${s.reasoning_chars}')
 		return
 	}
 	chunk := json2.decode[StreamChunk](payload) or {
@@ -364,7 +364,7 @@ fn (mut s SseState) handle_event(data string) ! {
 		reasoning := pick_reasoning(choice.delta.reasoning_content, choice.delta.reasoning)
 		if reasoning != '' {
 			s.reasoning_chars += reasoning.len
-			s.logger.debug('sse reasoning event=${s.event_count} chars=${reasoning.len}')
+			s.logger.debug('sse reasoning event=${s.event_count} chars=${reasoning.len} total_reasoning_chars=${s.reasoning_chars}')
 			s.events <- TurnEvent{
 				kind: .reasoning_delta
 				text: reasoning
@@ -479,7 +479,7 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 	started := time.now()
 	effort := p.effort.get()
 	body := encode_chat_request_with_effort(p.model, messages, tools, true, effort)
-	p.logger.debug('provider request model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len}')
+	p.logger.info('provider chat_once start model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len} base_url=${p.base_url}')
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)
 	req.add_header(.authorization, 'Bearer ${p.api_key}')
 	req.add_header(.content_type, 'application/json')
@@ -498,6 +498,7 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 	}
 	req.user_ptr = voidptr(state)
 	req.on_progress_body = sse_progress
+	p.logger.debug('provider http request sent elapsed_ms=${elapsed_ms(started)}')
 	resp := req.do() or {
 		if cancel.is_cancelled() || err.msg().contains('cancelled') {
 			p.logger.info('provider cancelled request elapsed_ms=${elapsed_ms(started)}')
@@ -514,7 +515,7 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(failure, 300)}')
 		return error(failure)
 	}
-	p.logger.debug('provider response status=${resp.status_code} elapsed_ms=${elapsed_ms(started)}')
+	p.logger.info('provider response received status=${resp.status_code} elapsed_ms=${elapsed_ms(started)} headers=${resp.header.keys().join(",")}')
 	if resp.status_code != 200 {
 		if retryable_status(resp.status_code) {
 			retry_after := resp.header.get(.retry_after) or { '' }

@@ -1,6 +1,7 @@
 module main
 
 import bobatea
+import json2
 import time
 
 const input_max_rows = 8
@@ -49,6 +50,10 @@ const page_scroll = 10
 const wheel_scroll = 3
 const reasoning_tail_lines = 6
 const reasoning_text_limit = 16 * 1024
+const tool_summary_limit = 60
+const tool_output_max_lines = 20
+const tool_output_head_lines = 12
+const tool_output_tail_lines = 7
 
 enum LineKind {
 	user
@@ -401,6 +406,7 @@ fn (mut app App) drain_events() int {
 }
 
 fn (mut app App) handle_turn_event(event TurnEvent) {
+	app.cfg.logger.debug('ui handle_turn_event kind=${event.kind} text_chars=${event.text.len} tool=${event.tool} buffered=${event.buffered}')
 	match event.kind {
 		.thinking {
 			app.begin_thought()
@@ -424,6 +430,7 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 					text: event.text
 				}
 				app.stream_line = app.transcript.len - 1
+				app.cfg.logger.debug('ui text_delta created_stream_line stream_line=${app.stream_line}')
 			} else {
 				mut line := app.transcript[app.stream_line]
 				line.text += event.text
@@ -469,14 +476,17 @@ fn (mut app App) reset_thought() {
 // `thinking` without ending the request, so an open block is left alone.
 fn (mut app App) begin_thought() {
 	if app.think_line >= 0 {
+		app.cfg.logger.debug('ui begin_thought skipped already_open think_line=${app.think_line}')
 		return
 	}
+	app.cfg.logger.info('ui begin_thought start')
 	app.transcript << Line{
 		kind: .thinking
 		text: 'Thinking…'
 	}
 	app.think_line = app.transcript.len - 1
 	app.think_started_ms = time.now().unix_milli()
+	app.cfg.logger.debug('ui begin_thought think_line=${app.think_line} think_started_ms=${app.think_started_ms}')
 }
 
 fn (mut app App) append_reasoning(event TurnEvent) {
@@ -484,16 +494,19 @@ fn (mut app App) append_reasoning(event TurnEvent) {
 	now := time.now().unix_milli()
 	if app.think_first_ms == 0 {
 		app.think_first_ms = now
+		app.cfg.logger.debug('ui append_reasoning first_chunk think_first_ms=${app.think_first_ms} since_start_ms=${app.think_first_ms - app.think_started_ms} buffered=${event.buffered}')
 	}
 	app.think_last_ms = now
 	if event.buffered {
 		app.think_buffered = true
+		app.cfg.logger.debug('ui append_reasoning buffered_chunk total_reasoning_chars=${app.transcript[app.think_body_line].text.len}')
 	}
 	if app.think_body_line < 0 {
 		app.transcript << Line{
 			kind: .reasoning
 		}
 		app.think_body_line = app.transcript.len - 1
+		app.cfg.logger.debug('ui append_reasoning created_body_line think_body_line=${app.think_body_line}')
 	}
 	mut line := app.transcript[app.think_body_line]
 	line.text += event.text
@@ -507,10 +520,12 @@ fn (mut app App) append_reasoning(event TurnEvent) {
 	}
 	app.transcript[app.think_body_line] = line
 	app.activity = 'thinking…'
+	app.cfg.logger.debug('ui append_reasoning done total_reasoning_chars=${line.text.len} think_last_ms=${app.think_last_ms}')
 }
 
 fn (mut app App) finalize_thought() {
 	if app.think_line < 0 {
+		app.cfg.logger.debug('ui finalize_thought skipped no_thought')
 		return
 	}
 	now := time.now().unix_milli()
@@ -519,6 +534,7 @@ fn (mut app App) finalize_thought() {
 	} else {
 		now - app.think_started_ms
 	}
+	app.cfg.logger.info('ui finalize_thought think_started_ms=${app.think_started_ms} think_first_ms=${app.think_first_ms} think_last_ms=${app.think_last_ms} now=${now} duration_ms=${duration} buffered=${app.think_buffered} think_line=${app.think_line} think_body_line=${app.think_body_line}')
 	if app.think_line < app.transcript.len {
 		mut line := app.transcript[app.think_line]
 		line.text = 'Thought for ${format_thought_duration(duration)}'
@@ -566,11 +582,45 @@ fn (mut app App) finalize_stream_line() {
 	app.stream_line = -1
 }
 
-fn format_tool_call(tool string, args string) string {
-	if args == '' {
-		return tool
+fn tool_label(tool string) string {
+	if tool == '' {
+		return 'Tool'
 	}
-	return '${tool} ${args}'
+	runes := tool.runes()
+	if runes.len == 1 {
+		return runes[0].str().to_upper()
+	}
+	return runes[0].str().to_upper() + runes[1..].string()
+}
+
+fn tool_summary(tool string, args string) string {
+	if args == '' {
+		return ''
+	}
+	parsed := json2.decode[map[string]string](args) or { return args }
+	return match tool {
+		'read', 'write' { parsed['path'] or { '' } }
+		'bash' { parsed['command'] or { '' } }
+		else { args }
+	}
+}
+
+fn shorten_tool_summary(s string) string {
+	clean := s.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim_space()
+	runes := clean.runes()
+	if runes.len <= tool_summary_limit {
+		return clean
+	}
+	return runes[..tool_summary_limit - 1].string() + '…'
+}
+
+fn format_tool_call(tool string, args string) string {
+	label := tool_label(tool)
+	summary := shorten_tool_summary(tool_summary(tool, args))
+	if summary == '' {
+		return label
+	}
+	return '${label} (${summary})'
 }
 
 fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
@@ -988,6 +1038,35 @@ fn (mut app App) render_lines(width int) []RenderLine {
 				out << RenderLine{
 					kind: .reasoning
 					text: prefix + wrapped[i]
+				}
+			}
+		} else if line.kind == .tool_output {
+			body_width := if width - 2 < 1 { 1 } else { width - 2 }
+			wrapped := wrap_text(line.text.replace('\t', '    '), body_width)
+			if wrapped.len <= tool_output_max_lines {
+				for part in wrapped {
+					out << RenderLine{
+						kind: .tool_output
+						text: '  ' + part
+					}
+				}
+			} else {
+				omitted := wrapped.len - tool_output_head_lines - tool_output_tail_lines
+				for i in 0 .. tool_output_head_lines {
+					out << RenderLine{
+						kind: .tool_output
+						text: '  ' + wrapped[i]
+					}
+				}
+				out << RenderLine{
+					kind: .tool_output
+					text: '  … ${omitted} lines omitted'
+				}
+				for i in wrapped.len - tool_output_tail_lines .. wrapped.len {
+					out << RenderLine{
+						kind: .tool_output
+						text: '  ' + wrapped[i]
+					}
 				}
 			}
 		} else {
