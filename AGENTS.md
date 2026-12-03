@@ -53,6 +53,11 @@ live in `docs/`.
 - The two histories are deliberate: `Agent.messages` is structured and resent in
   full each request; `App.transcript` is display-only. `Agent.run_turn` rewrites
   `messages[0]` with the current mode's system prompt on every turn.
+- Reasoning is display-only. `delta.reasoning_content` (falling back to
+  `delta.reasoning`) becomes `.reasoning_delta` and a transcript block that
+  collapses to `Thought for Xs`. It must never enter `ChatMessage` or
+  `Agent.messages`, be replayed to the provider, or be logged; logs may record a
+  character count only.
 - Plan mode is enforced twice: `tool_defs_for(.plan)` sends only `read`, and
   `run_turn` rejects any non-`read` call the model returns anyway. Keep both
   layers.

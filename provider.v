@@ -155,6 +155,28 @@ struct ApiError {
 	typ     string @[json: 'type']
 }
 
+// Buffered (non-streaming) responses can carry reasoning next to the message.
+// It is decoded separately so it can never leak into ChatMessage or the history.
+struct ReasoningResponse {
+	choices []ReasoningChoice
+}
+
+struct ReasoningChoice {
+	message ReasoningFields
+}
+
+struct ReasoningFields {
+	reasoning_content string @[json: 'reasoning_content']
+	reasoning         string
+}
+
+fn pick_reasoning(reasoning_content string, reasoning string) string {
+	if reasoning_content != '' {
+		return reasoning_content
+	}
+	return reasoning
+}
+
 // StreamChunk is one server-sent event from a streaming chat completion.
 struct StreamChunk {
 	choices []StreamChoice
@@ -166,9 +188,11 @@ struct StreamChoice {
 }
 
 struct StreamDelta {
-	role       string
-	content    string
-	tool_calls []StreamToolCall
+	role              string
+	content           string
+	reasoning_content string @[json: 'reasoning_content']
+	reasoning         string
+	tool_calls        []StreamToolCall
 }
 
 struct StreamToolCall {
@@ -207,6 +231,15 @@ fn decode_chat_response(body string) !ChatMessage {
 		return error('response contained no choices')
 	}
 	return resp.choices[0].message
+}
+
+fn decode_reasoning(body string) string {
+	resp := json2.decode[ReasoningResponse](body) or { return '' }
+	if resp.choices.len == 0 {
+		return ''
+	}
+	fields := resp.choices[0].message
+	return pick_reasoning(fields.reasoning_content, fields.reasoning)
 }
 
 fn api_error_message(status int, body string) string {
@@ -274,15 +307,16 @@ fn (mut p SseParser) finish() []string {
 @[heap]
 struct SseState {
 mut:
-	events      chan TurnEvent
-	cancel      &CancelToken
-	logger      Logger
-	parser      SseParser
-	content     strings.Builder
-	tool_calls  map[int]ToolCall
-	saw_event   bool
-	done        bool
-	event_count int
+	events          chan TurnEvent
+	cancel          &CancelToken
+	logger          Logger
+	parser          SseParser
+	content         strings.Builder
+	tool_calls      map[int]ToolCall
+	saw_event       bool
+	done            bool
+	event_count     int
+	reasoning_chars int
 }
 
 fn (mut s SseState) feed(chunk string) ! {
@@ -326,6 +360,15 @@ fn (mut s SseState) handle_event(data string) ! {
 	for choice in chunk.choices {
 		if choice.index != 0 {
 			continue
+		}
+		reasoning := pick_reasoning(choice.delta.reasoning_content, choice.delta.reasoning)
+		if reasoning != '' {
+			s.reasoning_chars += reasoning.len
+			s.logger.debug('sse reasoning event=${s.event_count} chars=${reasoning.len}')
+			s.events <- TurnEvent{
+				kind: .reasoning_delta
+				text: reasoning
+			}
 		}
 		if choice.delta.content != '' {
 			s.content.write_string(choice.delta.content)
@@ -498,7 +541,7 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 		return error('cancelled')
 	}
 	if state.saw_event {
-		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} tool_calls=${state.tool_calls.len} elapsed_ms=${elapsed_ms(started)}')
+		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} reasoning_chars=${state.reasoning_chars} tool_calls=${state.tool_calls.len} elapsed_ms=${elapsed_ms(started)}')
 		return ProviderAttempt{
 			status:  resp.status_code
 			message: state.message()
@@ -510,6 +553,15 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 	msg := decode_chat_response(resp.body) or {
 		p.logger.error('provider decode failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
 		return err
+	}
+	reasoning := decode_reasoning(resp.body)
+	if reasoning != '' {
+		p.logger.debug('fallback reasoning chars=${reasoning.len}')
+		events <- TurnEvent{
+			kind:     .reasoning_delta
+			text:     reasoning
+			buffered: true
+		}
 	}
 	if msg.content != '' {
 		p.logger.debug('fallback content chars=${msg.content.len} preview=${log_preview(msg.content, 300)}')

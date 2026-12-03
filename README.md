@@ -30,6 +30,9 @@ terminal UI.
   history.
 - **streaming** — assistant text appears as it arrives, and tool calls show up
   as they run instead of waiting for the whole turn.
+- **thinking blocks** — reasoning streams under a `Thinking…` header, then
+  collapses to `Thought for 12s`. Reasoning never enters the model history or
+  the log.
 - **steering** — type and press `Enter` while a turn runs; the message is
   injected before the next model request.
 - **cancellation** — `Ctrl+C` with an empty input cancels the turn after any
@@ -89,8 +92,8 @@ tail -f "${XDG_STATE_HOME:-$HOME/.local/state}/vale/vale.log"
   or `debug`.
 - `VALE_LOG_FILE` or `log_file` overrides the default path.
 - `debug` includes short, single-line previews of prompts, SSE payloads, tool
-  arguments, and tool results. The API key and Authorization header are never
-  logged.
+  arguments, and tool results. Reasoning is counted but never previewed. The API
+  key and Authorization header are never logged.
 - The log file is created with `0600` permissions. Set `VALE_LOG_LEVEL=off` to
   write nothing.
 

@@ -56,7 +56,8 @@ The TUI never performs HTTP work on its update thread.
      - drains the steering queue into `messages` as `user` messages,
      - emits `thinking` and calls
        `Provider.chat(messages, tool_defs_for(mode), events, &cancel)`,
-     - the provider streams text deltas and assembles the assistant reply,
+     - the provider streams reasoning and text deltas and assembles the assistant
+       reply,
      - appends the reply to the history,
      - if there are no tool calls, returns the assistant text (or continues if a
        steer arrived after the model finished),
@@ -122,6 +123,18 @@ start a new line. If a server returns a buffered response, `AgentReplyMsg`
 supplies the fallback text and steps, and the UI skips anything that already
 arrived as an event.
 
+Reasoning is shown as a per-request block. `thinking` opens a muted
+`◦ Thinking…` header; `reasoning_delta` streams a dim `│ ` body under it, capped
+to the last six wrapped lines. The first text delta, tool call, or `text_end`
+closes the block: the body is removed and the header becomes
+`◦ Thought for 12s` (or `<1s`, `1m 03s`, `1h 02m`). The duration is the token
+span between the first and last reasoning delta; requests without reasoning, and
+buffered responses, use the wall-clock time since `thinking` instead. A provider
+retry re-emits `thinking` but leaves the open block (and its timer) alone.
+Cancelling freezes the duration and then appends `turn cancelled`. Reasoning is
+display-only: it never enters `Agent.messages`, is never sent back to the
+provider, and is never logged.
+
 ## HTTP layer
 
 `Provider.chat` builds a JSON request with `model`, `messages`, the current
@@ -131,13 +144,16 @@ request. The response is consumed through `http.Request.on_progress_body`, which
 receives SSE chunks as they arrive:
 
 - `delta.content` is emitted immediately as `text_delta`,
+- `delta.reasoning_content` (or `delta.reasoning`, preferring the former) is
+  emitted as `reasoning_delta`; the UI shows it and discards it,
 - `delta.tool_calls` fragments are accumulated by index until the stream ends,
 - `[DONE]` (or the end of the body) finishes the reply.
 
 The SSE parser handles split chunks, CRLF, comments, multiple `data:` lines, and
 a final unterminated event. If the body contains no SSE events at all, the
-provider decodes it as a normal chat completion and emits one `text_delta` with
-the full content, so servers that ignore `stream: true` still work. Non-200
+provider decodes it as a normal chat completion, emits any reasoning first, and
+then emits one `text_delta` with the full content, so servers that ignore
+`stream: true` still work. Non-200
 responses become an error string that includes the API's error message when one
 is present. Responses with status 429 or 503 are retried up to four times, with
 1, 2, 4, then 8 seconds of exponential backoff (capped at 30 seconds). A numeric
@@ -193,7 +209,7 @@ Three small shared primitives connect the background turn to the UI:
 
 | Primitive | Direction | Behavior |
 | --- | --- | --- |
-| `TurnEvent` channel | agent → UI | streaming text, tool start/result, thinking; drained by ticks |
+| `TurnEvent` channel | agent → UI | streaming text and reasoning, tool start/result, thinking; drained by ticks |
 | `SteerQueue` | UI → agent | mutex-protected list drained before each request |
 | `CancelToken` | UI → agent/provider | mutex flag read by both sides; never consumed |
 

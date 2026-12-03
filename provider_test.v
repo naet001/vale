@@ -231,3 +231,93 @@ fn test_stream_state_stops_when_cancelled() {
 	}
 	assert false, 'expected the cancelled stream to stop'
 }
+
+fn test_pick_reasoning_prefers_reasoning_content() {
+	assert pick_reasoning('a', 'b') == 'a'
+	assert pick_reasoning('', 'b') == 'b'
+	assert pick_reasoning('', '') == ''
+}
+
+fn test_stream_state_emits_reasoning_without_polluting_content() {
+	events := chan TurnEvent{cap: 8}
+	mut cancel := new_cancel_token()
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"reasoning_content":"plan "}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"reasoning_content":"it"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"content":"answer"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	mut reasoning := ''
+	mut content := ''
+	for {
+		mut event := TurnEvent{}
+		if events.try_pop(mut event) != .success {
+			break
+		}
+		if event.kind == .reasoning_delta {
+			reasoning += event.text
+		} else if event.kind == .text_delta {
+			content += event.text
+		}
+	}
+	assert reasoning == 'plan it'
+	assert content == 'answer'
+	assert state.reasoning_chars == 7
+	msg := state.message()
+	assert msg.content == 'answer'
+}
+
+fn test_stream_state_reads_reasoning_fallback_field() {
+	events := chan TurnEvent{cap: 4}
+	mut cancel := new_cancel_token()
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"reasoning":"think"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	mut event := TurnEvent{}
+	assert events.try_pop(mut event) == .success
+	assert event.kind == .reasoning_delta
+	assert event.text == 'think'
+	assert state.message().content == ''
+}
+
+fn test_stream_state_prefers_reasoning_content_in_one_chunk() {
+	events := chan TurnEvent{cap: 4}
+	mut cancel := new_cancel_token()
+	mut state := &SseState{
+		events: events
+		cancel: &cancel
+	}
+	state.handle_event('{"choices":[{"index":0,"delta":{"reasoning_content":"keep","reasoning":"drop"}}]}') or {
+		assert false, err.msg()
+		return
+	}
+	mut event := TurnEvent{}
+	assert events.try_pop(mut event) == .success
+	assert event.text == 'keep'
+}
+
+fn test_decode_reasoning_reads_buffered_response() {
+	body := '{"choices":[{"message":{"role":"assistant","reasoning_content":"hmm","content":"hi"}}]}'
+	assert decode_reasoning(body) == 'hmm'
+	msg := decode_chat_response(body) or {
+		assert false, err.msg()
+		return
+	}
+	assert msg.role == 'assistant'
+	assert msg.content == 'hi'
+}

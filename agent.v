@@ -14,6 +14,7 @@ enum Mode {
 enum TurnEventKind {
 	thinking
 	retry
+	reasoning_delta
 	text_delta
 	text_end
 	tool_start
@@ -21,11 +22,12 @@ enum TurnEventKind {
 }
 
 struct TurnEvent {
-	kind   TurnEventKind
-	text   string
-	tool   string
-	args   string
-	result string
+	kind     TurnEventKind
+	text     string
+	tool     string
+	args     string
+	result   string
+	buffered bool
 }
 
 // CancelToken is a shared one-shot flag. The UI sets it, the turn and the

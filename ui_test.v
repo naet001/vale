@@ -1,6 +1,7 @@
 module main
 
 import bobatea
+import time
 
 fn key(name string) bobatea.KeyMsg {
 	return bobatea.KeyMsg{
@@ -524,4 +525,172 @@ fn test_tick_drains_turn_events() {
 	assert app.transcript.len == 1
 	assert app.transcript[0].kind == .assistant
 	assert app.transcript[0].text == 'hi'
+}
+
+fn test_thinking_block_streams_and_collapses() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .reasoning_delta
+		text: 'first step'
+	})
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[0].text == 'Thinking…'
+	assert app.transcript[1].kind == .reasoning
+	assert app.transcript[1].text == 'first step'
+	assert app.activity == 'thinking…'
+
+	app.think_first_ms = 5_000
+	app.think_last_ms = 17_000
+	app.handle_turn_event(TurnEvent{
+		kind: .text_delta
+		text: 'answer'
+	})
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[0].text == 'Thought for 12s'
+	assert app.transcript[1].kind == .assistant
+	assert app.transcript[1].text == 'answer'
+	assert app.activity == 'working…'
+	assert app.think_line == -1
+}
+
+fn test_thought_without_reasoning_uses_wall_clock() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.think_started_ms = time.now().unix_milli() - 12_000
+	app.handle_turn_event(TurnEvent{
+		kind: .text_end
+	})
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[0].text == 'Thought for 12s'
+}
+
+fn test_buffered_reasoning_uses_request_wall_clock() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.think_started_ms = time.now().unix_milli() - 8_000
+	app.handle_turn_event(TurnEvent{
+		kind:     .reasoning_delta
+		text:     'batch'
+		buffered: true
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .text_delta
+		text: 'answer'
+	})
+	assert app.transcript[0].text == 'Thought for 8s'
+}
+
+fn test_cancelled_thought_freezes_duration() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .reasoning_delta
+		text: 'half'
+	})
+	app.think_first_ms = 1_000
+	app.think_last_ms = 9_000
+	app.handle_reply(AgentReplyMsg{
+		result: TurnResult{
+			error: 'cancelled'
+		}
+	})
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[0].text == 'Thought for 8s'
+	assert app.transcript[1].kind == .info
+	assert app.transcript[1].text == 'turn cancelled'
+}
+
+fn test_format_thought_duration() {
+	assert format_thought_duration(0) == '<1s'
+	assert format_thought_duration(999) == '<1s'
+	assert format_thought_duration(1_000) == '1s'
+	assert format_thought_duration(12_400) == '12s'
+	assert format_thought_duration(63_000) == '1m 03s'
+	assert format_thought_duration(3_723_000) == '1h 02m'
+}
+
+fn test_reasoning_body_renders_only_the_tail() {
+	mut app := App{}
+	app.transcript << Line{
+		kind: .thinking
+		text: 'Thinking…'
+	}
+	mut body := []string{}
+	for i in 0 .. 20 {
+		body << 'line ${i}'
+	}
+	app.transcript << Line{
+		kind: .reasoning
+		text: body.join('\n')
+	}
+	lines := app.render_lines(40)
+	assert lines.len == 7
+	assert lines[0].kind == .thinking
+	assert lines[1].text.starts_with('│ … ')
+	assert lines[6].text.starts_with('│ ') && lines[6].text.contains('line 19')
+}
+
+fn test_retry_keeps_one_thinking_block() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .retry
+		text: 'rate limited; retrying in 2s (1/4)'
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .thinking
+	assert app.activity == 'thinking…'
+}
+
+fn test_tool_start_finalizes_the_thought() {
+	mut app := App{
+		busy: true
+	}
+	app.handle_turn_event(TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(TurnEvent{
+		kind: .reasoning_delta
+		text: 'check the file'
+	})
+	app.think_first_ms = 2_000
+	app.think_last_ms = 5_000
+	app.handle_turn_event(TurnEvent{
+		kind: .tool_start
+		tool: 'read'
+		args: '{"path":"main.v"}'
+	})
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[0].text == 'Thought for 3s'
+	assert app.transcript[1].kind == .tool
+	assert app.activity == 'working…'
 }

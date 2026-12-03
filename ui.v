@@ -47,10 +47,14 @@ const fallback_width = 80
 const fallback_height = 24
 const page_scroll = 10
 const wheel_scroll = 3
+const reasoning_tail_lines = 6
+const reasoning_text_limit = 16 * 1024
 
 enum LineKind {
 	user
 	assistant
+	thinking
+	reasoning
 	tool
 	tool_output
 	error
@@ -73,23 +77,29 @@ mut:
 
 struct App {
 mut:
-	cfg           Config
-	state         &AgentState = unsafe { nil }
-	mode          Mode        = .build
-	transcript    []Line
-	input         []rune
-	cursor        int
-	busy          bool
-	follow        bool = true
-	scroll_pos    int
-	spinner       int
-	activity      string
-	stream_line   int = -1
-	streamed_text string
-	turn_tools    int
-	last_tick_ms  i64
-	win_width     int
-	win_height    int
+	cfg              Config
+	state            &AgentState = unsafe { nil }
+	mode             Mode        = .build
+	transcript       []Line
+	input            []rune
+	cursor           int
+	busy             bool
+	follow           bool = true
+	scroll_pos       int
+	spinner          int
+	activity         string
+	stream_line      int = -1
+	streamed_text    string
+	think_line       int = -1
+	think_body_line  int = -1
+	think_started_ms i64
+	think_first_ms   i64
+	think_last_ms    i64
+	think_buffered   bool
+	turn_tools       int
+	last_tick_ms     i64
+	win_width        int
+	win_height       int
 }
 
 struct AgentReplyMsg {
@@ -341,6 +351,7 @@ fn (mut app App) start_turn(text string) bobatea.Cmd {
 	app.activity = 'thinking…'
 	app.stream_line = -1
 	app.streamed_text = ''
+	app.reset_thought()
 	app.turn_tools = 0
 	app.last_tick_ms = time.now().unix_milli()
 	app.cfg.logger.info('ui turn dispatch mode=${app.mode} chars=${text.len}')
@@ -392,15 +403,20 @@ fn (mut app App) drain_events() int {
 fn (mut app App) handle_turn_event(event TurnEvent) {
 	match event.kind {
 		.thinking {
+			app.begin_thought()
 			app.activity = 'thinking…'
 		}
 		.retry {
 			app.activity = event.text
 		}
+		.reasoning_delta {
+			app.append_reasoning(event)
+		}
 		.text_delta {
 			if event.text == '' {
 				return
 			}
+			app.finalize_thought()
 			app.streamed_text += event.text
 			if app.stream_line < 0 {
 				app.transcript << Line{
@@ -413,14 +429,16 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 				line.text += event.text
 				app.transcript[app.stream_line] = line
 			}
-			app.activity = 'writing…'
+			app.activity = 'working…'
 		}
 		.text_end {
+			app.finalize_thought()
 			app.finalize_stream_line()
 		}
 		.tool_start {
+			app.finalize_thought()
 			app.finalize_stream_line()
-			app.activity = 'running ${event.tool}…'
+			app.activity = 'working…'
 			app.transcript << Line{
 				kind: .tool
 				text: format_tool_call(event.tool, event.args)
@@ -433,9 +451,107 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 				kind: .tool_output
 				text: text
 			}
-			app.activity = 'thinking…'
+			app.activity = 'working…'
 		}
 	}
+}
+
+fn (mut app App) reset_thought() {
+	app.think_line = -1
+	app.think_body_line = -1
+	app.think_started_ms = 0
+	app.think_first_ms = 0
+	app.think_last_ms = 0
+	app.think_buffered = false
+}
+
+// begin_thought opens one header per request. A provider retry re-emits
+// `thinking` without ending the request, so an open block is left alone.
+fn (mut app App) begin_thought() {
+	if app.think_line >= 0 {
+		return
+	}
+	app.transcript << Line{
+		kind: .thinking
+		text: 'Thinking…'
+	}
+	app.think_line = app.transcript.len - 1
+	app.think_started_ms = time.now().unix_milli()
+}
+
+fn (mut app App) append_reasoning(event TurnEvent) {
+	app.begin_thought()
+	now := time.now().unix_milli()
+	if app.think_first_ms == 0 {
+		app.think_first_ms = now
+	}
+	app.think_last_ms = now
+	if event.buffered {
+		app.think_buffered = true
+	}
+	if app.think_body_line < 0 {
+		app.transcript << Line{
+			kind: .reasoning
+		}
+		app.think_body_line = app.transcript.len - 1
+	}
+	mut line := app.transcript[app.think_body_line]
+	line.text += event.text
+	if line.text.len > reasoning_text_limit {
+		mut start := line.text.len - reasoning_text_limit
+		// Never cut through a UTF-8 continuation byte.
+		for start < line.text.len && (line.text[start] & 0xc0) == 0x80 {
+			start++
+		}
+		line.text = line.text[start..]
+	}
+	app.transcript[app.think_body_line] = line
+	app.activity = 'thinking…'
+}
+
+fn (mut app App) finalize_thought() {
+	if app.think_line < 0 {
+		return
+	}
+	now := time.now().unix_milli()
+	duration := if app.think_first_ms > 0 && !app.think_buffered {
+		app.think_last_ms - app.think_first_ms
+	} else {
+		now - app.think_started_ms
+	}
+	if app.think_line < app.transcript.len {
+		mut line := app.transcript[app.think_line]
+		line.text = 'Thought for ${format_thought_duration(duration)}'
+		app.transcript[app.think_line] = line
+	}
+	if app.think_body_line >= 0 && app.think_body_line < app.transcript.len {
+		app.transcript.delete(app.think_body_line)
+		if app.stream_line > app.think_body_line {
+			app.stream_line--
+		}
+	}
+	app.reset_thought()
+	app.activity = 'working…'
+}
+
+fn pad_two(value int) string {
+	return if value < 10 { '0${value}' } else { '${value}' }
+}
+
+fn format_thought_duration(ms i64) string {
+	if ms < 1_000 {
+		return '<1s'
+	}
+	seconds := ms / 1_000
+	if seconds < 60 {
+		return '${seconds}s'
+	}
+	minutes := seconds / 60
+	if minutes < 60 {
+		return '${minutes}m ${pad_two(int(seconds % 60))}s'
+	}
+	hours := minutes / 60
+	return '${hours}h ${pad_two(int(minutes % 60))}m'
 }
 
 fn (mut app App) finalize_stream_line() {
@@ -459,6 +575,7 @@ fn format_tool_call(tool string, args string) string {
 
 fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.drain_events()
+	app.finalize_thought()
 	app.finalize_stream_line()
 	app.busy = false
 	app.activity = ''
@@ -859,10 +976,26 @@ fn (mut app App) render_lines(width int) []RenderLine {
 				}
 				out << rl
 			}
+		} else if line.kind == .reasoning {
+			body_width := if width - 2 < 1 { 1 } else { width - 2 }
+			wrapped := wrap_text(line.text.replace('\t', '    '), body_width)
+			mut start := 0
+			if wrapped.len > reasoning_tail_lines {
+				start = wrapped.len - reasoning_tail_lines
+			}
+			for i in start .. wrapped.len {
+				prefix := if i == start && start > 0 { '│ … ' } else { '│ ' }
+				out << RenderLine{
+					kind: .reasoning
+					text: prefix + wrapped[i]
+				}
+			}
 		} else {
 			prefix := match line.kind {
 				.user { '› ' }
 				.assistant { '● ' }
+				.thinking { '◦ ' }
+				.reasoning { '│ ' }
 				.tool { '⚙ ' }
 				.tool_output { '  ' }
 				.error { '! ' }
@@ -922,6 +1055,20 @@ fn color_for(kind LineKind) bobatea.Color {
 				r: 230
 				g: 230
 				b: 230
+			}
+		}
+		.thinking {
+			bobatea.Color{
+				r: 150
+				g: 150
+				b: 150
+			}
+		}
+		.reasoning {
+			bobatea.Color{
+				r: 110
+				g: 110
+				b: 110
 			}
 		}
 		.tool {

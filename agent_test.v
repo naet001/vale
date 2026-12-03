@@ -18,6 +18,7 @@ mut:
 	cancel         &CancelToken = unsafe { nil }
 	cancel_on_call int
 	emit_text      bool
+	reasoning      string
 }
 
 fn (mut f FakeChatter) chat(_ []ChatMessage, tools []ToolDef, events chan TurnEvent, _ &CancelToken) !ChatMessage {
@@ -36,6 +37,12 @@ fn (mut f FakeChatter) chat(_ []ChatMessage, tools []ToolDef, events chan TurnEv
 	}
 	if f.state.calls == f.cancel_on_call && f.cancel != unsafe { nil } {
 		f.cancel.cancel()
+	}
+	if f.reasoning != '' {
+		events <- TurnEvent{
+			kind: .reasoning_delta
+			text: f.reasoning
+		}
 	}
 	if f.emit_text && reply.content != '' {
 		events <- TurnEvent{
@@ -242,6 +249,36 @@ fn test_agent_emits_incremental_events() {
 		kinds << event.kind
 	}
 	assert kinds == [.thinking, .text_delta, .text_end]
+}
+
+fn test_agent_emits_reasoning_delta_before_text() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:     state
+		replies:   [text_reply('hello')]
+		emit_text: true
+		reasoning: 'weighing the options'
+	}
+	mut agent := make_agent(Config{
+		max_steps: 1
+	}, fake)
+
+	result := agent.run_turn('hi', .plan)
+	assert result.text == 'hello'
+	mut kinds := []TurnEventKind{}
+	mut reasoning := []string{}
+	for {
+		event := agent.try_event() or { break }
+		kinds << event.kind
+		if event.kind == .reasoning_delta {
+			reasoning << event.text
+		}
+	}
+	assert kinds == [.thinking, .reasoning_delta, .text_delta, .text_end]
+	assert reasoning == ['weighing the options']
+	// Reasoning stays out of the resendable history.
+	assert agent.messages.len == 3
+	assert agent.messages[2].content == 'hello'
 }
 
 fn test_agent_sees_a_steer_before_the_next_request() {
