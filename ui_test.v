@@ -246,6 +246,18 @@ fn test_reply_cancel_is_an_info_line() {
 	assert app.transcript[0].text == 'turn cancelled'
 }
 
+fn test_cancelled_partial_assistant_message_is_markdown() {
+	mut app := App{busy: true}
+	app.handle_turn_event(TurnEvent{kind: .text_delta, text: '# Partial'})
+	app.handle_reply(AgentReplyMsg{result: TurnResult{error: 'cancelled'}})
+	assert app.transcript.len == 2
+	assert app.transcript[0].text == '# Partial'
+	assert app.transcript[0].markdown
+	lines := app.render_lines(40)
+	assert lines[0].runs.len > 0
+	assert lines[0].runs[0].text == 'Partial'
+}
+
 fn test_retry_event_updates_activity() {
 	mut app := App{
 		busy: true
@@ -275,6 +287,7 @@ fn test_streaming_text_updates_one_assistant_line() {
 	assert app.transcript.len == 1
 	assert app.transcript[0].kind == .assistant
 	assert app.transcript[0].text == 'hello'
+	assert app.transcript[0].markdown == true
 	assert app.streamed_text == 'hello'
 }
 
@@ -315,6 +328,18 @@ fn test_reply_does_not_duplicate_streamed_text() {
 	})
 	assert app.transcript.len == 1
 	assert app.transcript[0].text == 'hello'
+	assert app.transcript[0].markdown
+}
+
+fn test_fallback_response_is_markdown() {
+	mut app := App{busy: true}
+	app.handle_reply(AgentReplyMsg{result: TurnResult{text: '**ready**'}})
+	assert app.transcript.len == 1
+	assert app.transcript[0].markdown
+	lines := app.render_lines(40)
+	assert lines[0].runs.len > 0
+	assert lines[0].runs[0].text == 'ready'
+	assert lines[0].runs[0].style == .strong
 }
 
 fn test_reply_starts_a_follow_up_for_a_late_steer() {

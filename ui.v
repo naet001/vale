@@ -57,8 +57,11 @@ enum LineKind {
 
 struct Line {
 mut:
-	kind LineKind
-	text string
+	kind     LineKind
+	text     string
+	markdown bool
+	md_width int
+	md_lines []MdLine
 }
 
 struct AgentState {
@@ -409,10 +412,10 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 			app.activity = 'writing…'
 		}
 		.text_end {
-			app.stream_line = -1
+			app.finalize_stream_line()
 		}
 		.tool_start {
-			app.stream_line = -1
+			app.finalize_stream_line()
 			app.activity = 'running ${event.tool}…'
 			app.transcript << Line{
 				kind: .tool
@@ -431,6 +434,18 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 	}
 }
 
+fn (mut app App) finalize_stream_line() {
+	if app.stream_line >= 0 && app.stream_line < app.transcript.len {
+		mut line := app.transcript[app.stream_line]
+		if line.kind == .assistant && !line.markdown {
+			line.markdown = true
+			line.md_width = -1
+			app.transcript[app.stream_line] = line
+		}
+	}
+	app.stream_line = -1
+}
+
 fn format_tool_call(tool string, args string) string {
 	if args == '' {
 		return tool
@@ -440,6 +455,7 @@ fn format_tool_call(tool string, args string) string {
 
 fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.drain_events()
+	app.finalize_stream_line()
 	app.busy = false
 	app.activity = ''
 	app.stream_line = -1
@@ -477,8 +493,10 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 		if msg.result.text != '' && app.streamed_text == '' {
 			app.cfg.logger.info('ui fallback text_chars=${msg.result.text.len}')
 			app.transcript << Line{
-				kind: .assistant
-				text: msg.result.text
+				kind:     .assistant
+				text:     msg.result.text
+				markdown: true
+				md_width: -1
 			}
 		}
 	}
@@ -535,7 +553,7 @@ fn (app App) transcript_visible() int {
 	return if visible < 0 { 0 } else { visible }
 }
 
-fn (app App) max_transcript_top() int {
+fn (mut app App) max_transcript_top() int {
 	lines := app.render_lines(app.term_width() - 2)
 	visible := app.transcript_visible()
 	if lines.len > visible {
@@ -722,9 +740,31 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			break
 		}
 		line := lines[idx]
-		ctx.set_color(color_for(line.kind))
-		ctx.draw_text(1, 2 + i, line.text)
-		ctx.reset_color()
+		if line.runs.len > 0 {
+			ctx.set_color(color_for(line.kind))
+			ctx.draw_text(1, 2 + i, line.text)
+			ctx.reset_color()
+			mut x := 3
+			for run in line.runs {
+				ctx.set_color(md_style_color(run.style))
+				if md_style_has_strikethrough(run.style) {
+					ctx.set_style(bobatea.Style.strikethrough)
+				}
+				if md_style_has_underline(run.style) {
+					ctx.set_style(bobatea.Style.underline)
+				}
+				ctx.draw_text(x, 2 + i, run.text)
+				if md_style_has_strikethrough(run.style) || md_style_has_underline(run.style) {
+					ctx.clear_style()
+				}
+				ctx.reset_color()
+				x += run.text.runes().len
+			}
+		} else {
+			ctx.set_color(color_for(line.kind))
+			ctx.draw_text(1, 2 + i, line.text)
+			ctx.reset_color()
+		}
 	}
 
 	input_y := separator_y + 1
@@ -774,28 +814,55 @@ fn (mut app App) clone() bobatea.Model {
 
 struct RenderLine {
 	kind LineKind
+mut:
 	text string
+	runs []MdRun
 }
 
-fn (app App) render_lines(width int) []RenderLine {
+fn (mut app App) render_lines(width int) []RenderLine {
 	mut out := []RenderLine{}
-	for line in app.transcript {
-		prefix := match line.kind {
-			.user { '› ' }
-			.assistant { '● ' }
-			.tool { '⚙ ' }
-			.tool_output { '  ' }
-			.error { '! ' }
-			.info { '· ' }
-		}
+	for idx in 0 .. app.transcript.len {
+		mut line := app.transcript[idx]
+		if line.markdown {
+			mut body_width := width - 2
+			if body_width < 10 {
+				body_width = 10
+			}
+			if line.md_width != body_width || line.md_lines.len == 0 {
+				line.md_lines = render_markdown(line.text, body_width)
+				line.md_width = body_width
+				app.transcript[idx] = line
+			}
+			for i, md_line in line.md_lines {
+				mut rl := RenderLine{
+					kind: line.kind
+					runs: md_line.runs
+				}
+				if i == 0 {
+					rl.text = '● '
+				} else {
+					rl.text = '  '
+				}
+				out << rl
+			}
+		} else {
+			prefix := match line.kind {
+				.user { '› ' }
+				.assistant { '● ' }
+				.tool { '⚙ ' }
+				.tool_output { '  ' }
+				.error { '! ' }
+				.info { '· ' }
+			}
 
-		body := prefix + line.text.replace('\t', '    ')
-		wrapped := wrap_text(body, width)
-		for i, part in wrapped {
-			text := if i == 0 { part } else { '  ' + part }
-			out << RenderLine{
-				kind: line.kind
-				text: text
+			body := prefix + line.text.replace('\t', '    ')
+			wrapped := wrap_text(body, width)
+			for i, part in wrapped {
+				text := if i == 0 { part } else { '  ' + part }
+				out << RenderLine{
+					kind: line.kind
+					text: text
+				}
 			}
 		}
 	}
