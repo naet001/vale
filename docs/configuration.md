@@ -60,7 +60,7 @@ Using environment variables keeps the secret out of the file entirely.
 | Variable | Required | Default | Meaning |
 | --- | --- | --- | --- |
 | `VALE_API_KEY` | yes* | — | Bearer token for the API |
-| `OPENAI_API_KEY` | fallback | — | Used when `VALE_API_KEY` is unset |
+| `OPENAI_API_KEY` | fallback | — | Used only when neither `VALE_API_KEY` nor the file's `api_key` is set |
 | `VALE_MODEL` | yes | — | Model name sent in each request |
 | `VALE_BASE_URL` | no | `https://api.openai.com/v1` | Base URL of the API |
 | `VALE_MAX_STEPS` | no | `500` | Maximum model round trips per turn |
@@ -68,9 +68,9 @@ Using environment variables keeps the secret out of the file entirely.
 | `VALE_LOG_LEVEL` | no | `info` | `off`, `error`, `warn`, `info`, or `debug` |
 | `VALE_LOG_FILE` | no | XDG state path | Where the diagnostic log is written |
 
-\* The API key may come from either environment variable or the file's
-`api_key`. At least one source must provide it. Local servers often ignore the
-key, but vale still requires a placeholder.
+\* The API key may come from `VALE_API_KEY`, the file's `api_key`, or
+`OPENAI_API_KEY`, in that order. At least one source must provide it. Local
+servers often ignore the key, but vale still requires a placeholder.
 
 An empty environment variable counts as unset.
 
@@ -80,7 +80,7 @@ Each setting is resolved independently. Effort cycles with Alt+Tab (the key modi
 
 | Setting | First | Then | Then |
 | --- | --- | --- | --- |
-| `api_key` | `VALE_API_KEY` | `OPENAI_API_KEY` | file `api_key` |
+| `api_key` | `VALE_API_KEY` | file `api_key` | `OPENAI_API_KEY` |
 | `model` | `VALE_MODEL` | file `model` | error |
 | `base_url` | `VALE_BASE_URL` | file `base_url` | built-in default |
 | `max_steps` | `VALE_MAX_STEPS` | file `max_steps` | `500` |
@@ -89,6 +89,11 @@ Each setting is resolved independently. Effort cycles with Alt+Tab (the key modi
 | `reasoning_effort` | saved interactive override | `VALE_REASONING_EFFORT` | file value, then `medium` |
 
 `reasoning_effort_levels` defaults to `["low", "medium", "high"]`. Entries are trimmed and blank or duplicate values are removed while preserving order. If the resulting list is empty, startup fails.
+
+`OPENAI_API_KEY` is deliberately the last source for `api_key`: many tools
+export it for other providers, and an explicit `api_key` in the config file
+should not be silently replaced by that global value. Use `VALE_API_KEY` for a
+one-off override.
 
 So the file can hold your usual defaults while a single run overrides them:
 

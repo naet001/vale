@@ -388,7 +388,7 @@ fn test_config_rejects_malformed_file() {
 	assert false, 'expected a malformed config to fail'
 }
 
-fn test_openai_api_key_overrides_file_key() {
+fn test_file_api_key_overrides_openai_api_key() {
 	clear_config_env()
 	dir := config_temp_dir('openai')
 	defer {
@@ -396,6 +396,23 @@ fn test_openai_api_key_overrides_file_key() {
 		os.rmdir_all(dir) or {}
 	}
 	path := write_test_config(dir, 'model = "file-model"\napi_key = "file-key"\n')
+	os.setenv('OPENAI_API_KEY', 'env-key', true)
+
+	cfg := load_config_from(path) or {
+		assert false, err.msg()
+		return
+	}
+	assert cfg.api_key == 'file-key'
+}
+
+fn test_config_falls_back_to_openai_api_key_when_file_has_none() {
+	clear_config_env()
+	dir := config_temp_dir('openai-fallback')
+	defer {
+		clear_config_env()
+		os.rmdir_all(dir) or {}
+	}
+	path := write_test_config(dir, 'model = "file-model"\n')
 	os.setenv('OPENAI_API_KEY', 'env-key', true)
 
 	cfg := load_config_from(path) or {

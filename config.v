@@ -174,16 +174,16 @@ fn load_config_from(path string) !Config {
 
 	mut api_key := os.getenv('VALE_API_KEY')
 	if api_key == '' {
-		api_key = os.getenv('OPENAI_API_KEY')
+		api_key = file.api_key
 	}
 	if api_key == '' {
-		api_key = file.api_key
+		api_key = os.getenv('OPENAI_API_KEY')
 	}
 	if api_key == '' {
 		if path == '' {
 			return error('set VALE_API_KEY or OPENAI_API_KEY')
 		}
-		return error('set VALE_API_KEY or OPENAI_API_KEY, or add api_key to ${path}')
+		return error('set VALE_API_KEY, add api_key to ${path}, or set OPENAI_API_KEY')
 	}
 
 	mut model := os.getenv('VALE_MODEL')

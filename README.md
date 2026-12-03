@@ -53,7 +53,8 @@ v -o vale .
 ./vale
 ```
 
-`VALE_API_KEY` falls back to `OPENAI_API_KEY`. Point `VALE_BASE_URL` at any
+`VALE_API_KEY` overrides the file's `api_key`; the file overrides
+`OPENAI_API_KEY`, which is only a fallback. Point `VALE_BASE_URL` at any
 OpenAI-compatible server; the default is `https://api.openai.com/v1`.
 
 ## Configuration
@@ -70,9 +71,10 @@ log_level = "info"
 ```
 
 All file keys are optional; anything not set in the file falls back to the
-environment or a default. Environment variables override the file per field, and
-a missing file is fine. If the file contains an API key, restrict it with
-`chmod 600 ~/.config/vale/config.toml`. See
+environment or a default. Environment variables override the file per field,
+except `OPENAI_API_KEY`, which is only a fallback when neither `VALE_API_KEY`
+nor the file's `api_key` is set. A missing file is fine. If the file contains an
+API key, restrict it with `chmod 600 ~/.config/vale/config.toml`. See
 [docs/configuration.md](docs/configuration.md) for the full precedence rules.
 
 ## Logging

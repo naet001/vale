@@ -64,12 +64,13 @@ live in `docs/`.
   arguments.
 - Tool failures are returned to the model as `error: ...` text;
   provider/network failures end the turn.
-- Config precedence is per field: environment (`OPENAI_API_KEY` only as an
-  API-key fallback) → `$XDG_CONFIG_HOME/vale/config.toml` → default. Unknown
-  TOML keys are fatal. Config tests must use `load_config_from(path)` or a
-  temporary `XDG_CONFIG_HOME` so they never read the developer's real config,
-  and must unset `VALE_LOG_LEVEL`/`VALE_LOG_FILE` so they never inherit the
-  developer's environment.
+- Config precedence is per field: environment → `$XDG_CONFIG_HOME/vale/config.toml`
+  → default. The API key is the exception: `VALE_API_KEY` → file `api_key` →
+  `OPENAI_API_KEY`, so a globally exported `OPENAI_API_KEY` never replaces an
+  explicit config key. Unknown TOML keys are fatal. Config tests must use
+  `load_config_from(path)` or a temporary `XDG_CONFIG_HOME` so they never read
+  the developer's real config, and must unset `VALE_LOG_LEVEL`/`VALE_LOG_FILE`
+  so they never inherit the developer's environment.
 - `log.v` must stay nil-safe (`Logger{}` is a no-op), thread-safe, and
   non-fatal: a failed log open disables logging but never aborts a turn. Logs go
   to a file because the TUI owns the terminal. Never log the API key or
