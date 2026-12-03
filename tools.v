@@ -92,7 +92,7 @@ fn tool_bash_with_timeout(command string, seconds int) ToolResult {
 	} else {
 		'${prefix} sh -c ${shell_quote(command)} 2>&1'
 	}
-	res := os.execute(wrapped)
+	res := os.exec(['sh', '-c', wrapped])
 	out := truncate_output(res.output)
 	if res.exit_code == 0 {
 		return ToolResult{
