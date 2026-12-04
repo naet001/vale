@@ -15,7 +15,7 @@ all: build
 build:
 	$(V) -o $(BIN) .
 
-run: build
+run: prod
 	./$(BIN)
 
 test:
