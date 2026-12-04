@@ -515,7 +515,7 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(failure, 300)}')
 		return error(failure)
 	}
-	p.logger.info('provider response received status=${resp.status_code} elapsed_ms=${elapsed_ms(started)} headers=${resp.header.keys().join(",")}')
+	p.logger.info('provider response received status=${resp.status_code} elapsed_ms=${elapsed_ms(started)} headers=${resp.header.keys().join(',')}')
 	if resp.status_code != 200 {
 		if retryable_status(resp.status_code) {
 			retry_after := resp.header.get(.retry_after) or { '' }

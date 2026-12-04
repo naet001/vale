@@ -309,9 +309,17 @@ fn test_tool_events_are_rendered() {
 	assert app.transcript.len == 2
 	assert app.transcript[0].kind == .tool
 	assert app.transcript[0].text == 'Read (main.v)'
+	assert app.transcript[0].tool_call_id == 1
+	assert app.transcript[0].expanded == false
 	assert app.transcript[1].kind == .tool_output
 	assert app.transcript[1].text == 'module main'
+	assert app.transcript[1].tool_call_id == 1
 	assert app.turn_tools == 1
+	// By default, tool output is collapsed - only header renders
+	lines := app.render_lines(80)
+	assert lines.len == 1
+	assert lines[0].kind == .tool
+	assert lines[0].text == '⚙ Read (main.v)'
 }
 
 fn test_format_tool_call_uses_primary_argument() {
@@ -379,51 +387,233 @@ fn test_reply_starts_a_follow_up_for_a_late_steer() {
 	assert app.busy == true
 }
 
-fn test_tool_output_truncates_head_and_tail() {
+fn test_tool_output_collapsed_by_default() {
+	mut app := App{}
+	app.transcript << Line{
+		kind:     .tool
+		text:     'Read (main.v)'
+		markdown: false
+	}
+	app.transcript << Line{
+		kind: .tool_output
+		text: 'line 1\nline 2\nline 3'
+	}
+	lines := app.render_lines(80)
+	// Legacy tool lines without IDs remain collapsed as well.
+	assert lines.len == 1
+	assert lines[0].kind == .tool
+	assert lines[0].text == '⚙ Read (main.v)'
+}
+
+fn test_tool_output_expands_on_click() {
+	mut app := App{
+		win_width:  80
+		win_height: 24
+	}
+	app.transcript << Line{
+		kind:         .tool
+		text:         'Read (main.v)'
+		tool_call_id: 1
+		expanded:     false
+	}
+	app.transcript << Line{
+		kind:         .tool_output
+		text:         'line 1\nline 2\nline 3'
+		tool_call_id: 1
+	}
+	// Simulate click on the header (mouse row 3 is the first transcript line)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .press
+		button: .left
+		x:      2
+		y:      3
+	})
+	// Header should now be expanded
+	assert app.transcript[0].expanded == true
+	// Output should now render
+	lines := app.render_lines(80)
+	assert lines.len == 4 // header + 3 output lines
+	assert lines[0].kind == .tool
+	assert lines[0].text == '⚙ Read (main.v)'
+	assert lines[1].kind == .tool_output
+	assert lines[1].text == '  line 1'
+	assert lines[2].kind == .tool_output
+	assert lines[2].text == '  line 2'
+	assert lines[3].kind == .tool_output
+	assert lines[3].text == '  line 3'
+}
+
+fn test_tool_output_collapse_on_second_click() {
+	mut app := App{
+		win_width:  80
+		win_height: 24
+	}
+	app.transcript << Line{
+		kind:         .tool
+		text:         '⚙ Read (main.v)'
+		tool_call_id: 1
+		expanded:     true
+	}
+	app.transcript << Line{
+		kind:         .tool_output
+		text:         'line 1\nline 2'
+		tool_call_id: 1
+	}
+	// Click again to collapse (mouse row 3)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .press
+		button: .left
+		x:      2
+		y:      3
+	})
+	assert app.transcript[0].expanded == false
+	lines := app.render_lines(80)
+	assert lines.len == 1
+	assert lines[0].kind == .tool
+}
+
+fn test_tool_output_expanded_cap() {
+	mut app := App{}
+	// Create output that would wrap to more rows than the global cap.
 	mut parts := []string{}
-	for i in 0 .. 40 {
+	for i in 0 .. 2500 {
 		parts << 'line ${i}'
 	}
-	mut app := App{}
 	app.transcript << Line{
-		kind: .tool_output
-		text: parts.join('\n')
+		kind:         .tool
+		text:         'Bash (huge)'
+		tool_call_id: 1
+		expanded:     true
+	}
+	app.transcript << Line{
+		kind:         .tool_output
+		text:         parts.join('\n')
+		tool_call_id: 1
 	}
 	lines := app.render_lines(80)
-	assert lines.len == 20
-	assert lines[0].text == '  line 0'
-	assert lines[11].text == '  line 11'
-	assert lines[12].text == '  … 21 lines omitted'
-	assert lines[13].text == '  line 33'
-	assert lines[19].text == '  line 39'
+	assert lines.len == expanded_tool_output_cap + 2 // header + output + marker
+	assert lines[0].kind == .tool
+	assert lines[expanded_tool_output_cap + 1].kind == .tool_output
+	assert lines[expanded_tool_output_cap + 1].text.contains('lines truncated (cap)')
 }
 
-fn test_tool_output_under_limit_renders_fully() {
-	mut app := App{}
-	app.transcript << Line{
-		kind: .tool_output
-		text: 'one\ntwo'
+fn test_hover_highlights_tool_header() {
+	mut app := App{
+		win_width:  80
+		win_height: 24
 	}
-	lines := app.render_lines(80)
-	assert lines.len == 2
-	assert lines[0].text == '  one'
-	assert lines[1].text == '  two'
+	app.transcript << Line{
+		kind:         .tool
+		text:         '⚙ Read (main.v)'
+		tool_call_id: 1
+		expanded:     false
+	}
+	app.transcript << Line{
+		kind:         .tool
+		text:         '⚙ Write (out.txt)'
+		tool_call_id: 2
+		expanded:     false
+	}
+	// Hover over first tool header (mouse row 3)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .move
+		button: .unknown
+		x:      2
+		y:      3
+	})
+	assert app.hover_tool_idx == 0
+	// Hover over second tool header (mouse row 4)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .move
+		button: .unknown
+		x:      2
+		y:      4
+	})
+	assert app.hover_tool_idx == 1
 }
 
-fn test_tool_output_wraps_before_truncating() {
-	mut parts := []string{}
-	for _ in 0 .. 8 {
-		parts << 'abcdefghij'
+fn test_hover_clears_when_moving_away() {
+	mut app := App{
+		win_width:  80
+		win_height: 24
 	}
-	mut app := App{}
 	app.transcript << Line{
-		kind: .tool_output
-		text: parts.join('\n')
+		kind:         .tool
+		text:         '⚙ Read (main.v)'
+		tool_call_id: 1
+		expanded:     false
 	}
-	lines := app.render_lines(6)
-	assert lines.len == 20
-	assert lines[0].text == '  abcd'
-	assert lines[12].text == '  … 5 lines omitted'
+	// Hover over header
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .move
+		button: .unknown
+		x:      2
+		y:      3
+	})
+	assert app.hover_tool_idx == 0
+	// Move away (y=100 is outside transcript area)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .move
+		button: .unknown
+		x:      2
+		y:      100
+	})
+	assert app.hover_tool_idx == -1
+}
+
+fn test_multiple_tool_calls_independent_expand() {
+	mut app := App{
+		win_width:  80
+		win_height: 24
+	}
+	app.transcript << Line{
+		kind:         .tool
+		text:         'Read (main.v)'
+		tool_call_id: 1
+		expanded:     false
+	}
+	app.transcript << Line{
+		kind:         .tool_output
+		text:         'output 1'
+		tool_call_id: 1
+	}
+	app.transcript << Line{
+		kind:         .tool
+		text:         'Write (out.txt)'
+		tool_call_id: 2
+		expanded:     false
+	}
+	app.transcript << Line{
+		kind:         .tool_output
+		text:         'output 2'
+		tool_call_id: 2
+	}
+	// Click first header (mouse row 3 = first transcript line)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .press
+		button: .left
+		x:      2
+		y:      3
+	})
+	assert app.transcript[0].expanded == true
+	assert app.transcript[2].expanded == false
+	mut lines := app.render_lines(80)
+	// Should have header1 + output1 + header2 (collapsed)
+	assert lines.len == 3
+	assert lines[0].kind == .tool
+	assert lines[1].kind == .tool_output
+	assert lines[2].kind == .tool
+	// Click second header (mouse row 5 after the first output is expanded)
+	app.handle_mouse(bobatea.MouseMsg{
+		action: .press
+		button: .left
+		x:      2
+		y:      5
+	})
+	assert app.transcript[0].expanded == true
+	assert app.transcript[2].expanded == true
+	lines = app.render_lines(80)
+	assert lines.len == 4
 }
 
 fn test_wrap_text_splits_long_lines() {
@@ -561,11 +751,17 @@ fn test_mouse_wheel_scrolls_the_transcript_by_three_lines() {
 	}
 	app.handle_mouse(bobatea.MouseMsg{
 		action: .scroll_up
+		button: .unknown
+		x:      0
+		y:      0
 	})
 	assert app.follow == false
 	assert app.scroll_pos == 10
 	app.handle_mouse(bobatea.MouseMsg{
 		action: .scroll_down
+		button: .unknown
+		x:      0
+		y:      0
 	})
 	assert app.follow == true
 	assert app.scroll_pos == 13

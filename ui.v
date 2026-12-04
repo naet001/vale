@@ -51,9 +51,8 @@ const wheel_scroll = 3
 const reasoning_tail_lines = 6
 const reasoning_text_limit = 16 * 1024
 const tool_summary_limit = 60
-const tool_output_max_lines = 20
-const tool_output_head_lines = 12
-const tool_output_tail_lines = 7
+// Maximum number of wrapped tool-output rows to render before adding a marker.
+const expanded_tool_output_cap = 2000
 
 enum LineKind {
 	user
@@ -68,11 +67,13 @@ enum LineKind {
 
 struct Line {
 mut:
-	kind     LineKind
-	text     string
-	markdown bool
-	md_width int
-	md_lines []MdLine
+	kind         LineKind
+	text         string
+	markdown     bool
+	md_width     int
+	md_lines     []MdLine
+	tool_call_id int  // 0 = not a tool header/output; >0 pairs header+output
+	expanded     bool // only meaningful on .tool header lines
 }
 
 struct AgentState {
@@ -105,6 +106,8 @@ mut:
 	last_tick_ms     i64
 	win_width        int
 	win_height       int
+	next_tool_id     int
+	hover_tool_idx   int = -1
 }
 
 struct AgentReplyMsg {
@@ -446,17 +449,21 @@ fn (mut app App) handle_turn_event(event TurnEvent) {
 			app.finalize_thought()
 			app.finalize_stream_line()
 			app.activity = 'working…'
+			app.next_tool_id++
 			app.transcript << Line{
-				kind: .tool
-				text: format_tool_call(event.tool, event.args)
+				kind:         .tool
+				text:         format_tool_call(event.tool, event.args)
+				tool_call_id: app.next_tool_id
+				expanded:     false
 			}
 			app.turn_tools++
 		}
 		.tool_result {
 			text := if event.result == '' { '(no output)' } else { event.result }
 			app.transcript << Line{
-				kind: .tool_output
-				text: text
+				kind:         .tool_output
+				text:         text
+				tool_call_id: app.next_tool_id
 			}
 			app.activity = 'working…'
 		}
@@ -499,7 +506,7 @@ fn (mut app App) append_reasoning(event TurnEvent) {
 	app.think_last_ms = now
 	if event.buffered {
 		app.think_buffered = true
-		app.cfg.logger.debug('ui append_reasoning buffered_chunk total_reasoning_chars=${app.transcript[app.think_body_line].text.len}')
+		app.cfg.logger.debug('ui append_reasoning buffered_chunk')
 	}
 	if app.think_body_line < 0 {
 		app.transcript << Line{
@@ -650,13 +657,17 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 		if app.turn_tools == 0 && msg.result.steps.len > 0 {
 			app.cfg.logger.info('ui fallback steps=${msg.result.steps.len}')
 			for step in msg.result.steps {
+				app.next_tool_id++
 				app.transcript << Line{
-					kind: .tool
-					text: format_tool_call(step.tool, step.args)
+					kind:         .tool
+					text:         format_tool_call(step.tool, step.args)
+					tool_call_id: app.next_tool_id
+					expanded:     false
 				}
 				app.transcript << Line{
-					kind: .tool_output
-					text: step.result
+					kind:         .tool_output
+					text:         step.result
+					tool_call_id: app.next_tool_id
 				}
 				app.turn_tools++
 			}
@@ -763,8 +774,77 @@ fn (mut app App) handle_mouse(msg bobatea.MouseMsg) bobatea.Cmd {
 	match msg.action {
 		.scroll_up { app.scroll_lines(-wheel_scroll) }
 		.scroll_down { app.scroll_lines(wheel_scroll) }
+		.move {
+			app.update_tool_hover(msg.y)
+		}
+		.drag {
+			app.update_tool_hover(msg.y)
+		}
+		.release {}
+		.press {
+			app.update_tool_hover(msg.y)
+			if msg.button == .left {
+				idx := app.transcript_index_from_mouse_y(msg.y)
+				if idx >= 0 && idx < app.transcript.len && app.transcript[idx].kind == .tool {
+					mut line := app.transcript[idx]
+					line.expanded = !line.expanded
+					app.transcript[idx] = line
+				}
+			}
+		}
 	}
 	return bobatea.no_cmd
+}
+
+fn (mut app App) update_tool_hover(y int) {
+	idx := app.transcript_index_from_mouse_y(y)
+	if idx >= 0 && idx < app.transcript.len && app.transcript[idx].kind == .tool {
+		app.hover_tool_idx = idx
+	} else {
+		app.hover_tool_idx = -1
+	}
+}
+
+// transcript_index_from_mouse_y maps a terminal y-coordinate to a transcript
+// index by replicating view()'s scroll math and using RenderLine.line_idx.
+fn (mut app App) transcript_index_from_mouse_y(y int) int {
+	width := app.win_width
+	height := app.win_height
+	if width < 10 || height < 8 {
+		return -1
+	}
+	layout := app.input_layout()
+	visible_rows, _ := input_view(layout, app.input_limit())
+	input_rows := if visible_rows.len < 1 { 1 } else { visible_rows.len }
+	separator_y := height - 2 - input_rows
+	transcript_visible := separator_y - 2
+	if transcript_visible <= 0 {
+		return -1
+	}
+	// Terminal mouse coordinates are 1-based. The transcript area starts at
+	// zero-based y=2 (terminal row 3), after the header and top rule.
+	row := y - 1
+	if row < 2 || row >= 2 + transcript_visible {
+		return -1
+	}
+	render_lines := app.render_lines(width - 2)
+	max_top := if transcript_visible > 0 && render_lines.len > transcript_visible {
+		render_lines.len - transcript_visible
+	} else {
+		0
+	}
+	mut top := if app.follow { max_top } else { app.scroll_pos }
+	if top < 0 {
+		top = 0
+	}
+	if top > max_top {
+		top = max_top
+	}
+	render_line_idx := (row - 2) + top
+	if render_line_idx < 0 || render_line_idx >= render_lines.len {
+		return -1
+	}
+	return render_lines[render_line_idx].line_idx
 }
 
 struct InputLayout {
@@ -921,8 +1001,13 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			break
 		}
 		line := lines[idx]
+		is_hovered := line.kind == .tool && line.line_idx == app.hover_tool_idx
 		if line.runs.len > 0 {
-			ctx.set_color(color_for(line.kind))
+			ctx.set_color(if is_hovered {
+				bobatea.Color{ r: 255, g: 255, b: 100 }
+			} else {
+				color_for(line.kind)
+			})
 			ctx.draw_text(1, 2 + i, line.text)
 			ctx.reset_color()
 			mut x := 3
@@ -942,7 +1027,11 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 				x += run.text.runes().len
 			}
 		} else {
-			ctx.set_color(color_for(line.kind))
+			ctx.set_color(if is_hovered {
+				bobatea.Color{ r: 255, g: 255, b: 100 }
+			} else {
+				color_for(line.kind)
+			})
 			ctx.draw_text(1, 2 + i, line.text)
 			ctx.reset_color()
 		}
@@ -994,7 +1083,8 @@ fn (mut app App) clone() bobatea.Model {
 }
 
 struct RenderLine {
-	kind LineKind
+	kind     LineKind
+	line_idx int // source transcript index
 mut:
 	text string
 	runs []MdRun
@@ -1002,6 +1092,12 @@ mut:
 
 fn (mut app App) render_lines(width int) []RenderLine {
 	mut out := []RenderLine{}
+	mut expanded_tools := map[int]bool{}
+	for line in app.transcript {
+		if line.kind == .tool && line.tool_call_id > 0 {
+			expanded_tools[line.tool_call_id] = line.expanded
+		}
+	}
 	for idx in 0 .. app.transcript.len {
 		mut line := app.transcript[idx]
 		if line.markdown {
@@ -1016,8 +1112,9 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			}
 			for i, md_line in line.md_lines {
 				mut rl := RenderLine{
-					kind: line.kind
-					runs: md_line.runs
+					kind:     line.kind
+					line_idx: idx
+					runs:     md_line.runs
 				}
 				if i == 0 {
 					rl.text = '● '
@@ -1036,37 +1133,40 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			for i in start .. wrapped.len {
 				prefix := if i == start && start > 0 { '│ … ' } else { '│ ' }
 				out << RenderLine{
-					kind: .reasoning
-					text: prefix + wrapped[i]
+					kind:     .reasoning
+					line_idx: idx
+					text:     prefix + wrapped[i]
 				}
 			}
 		} else if line.kind == .tool_output {
+			// Tool output is hidden unless its matching header is expanded.
+			header_expanded := expanded_tools[line.tool_call_id] or { false }
+			if !header_expanded {
+				continue
+			}
 			body_width := if width - 2 < 1 { 1 } else { width - 2 }
 			wrapped := wrap_text(line.text.replace('\t', '    '), body_width)
-			if wrapped.len <= tool_output_max_lines {
+			if wrapped.len <= expanded_tool_output_cap {
 				for part in wrapped {
 					out << RenderLine{
-						kind: .tool_output
-						text: '  ' + part
+						kind:     .tool_output
+						line_idx: idx
+						text:     '  ' + part
 					}
 				}
 			} else {
-				omitted := wrapped.len - tool_output_head_lines - tool_output_tail_lines
-				for i in 0 .. tool_output_head_lines {
+				for i in 0 .. expanded_tool_output_cap {
 					out << RenderLine{
-						kind: .tool_output
-						text: '  ' + wrapped[i]
+						kind:     .tool_output
+						line_idx: idx
+						text:     '  ' + wrapped[i]
 					}
 				}
+				omitted := wrapped.len - expanded_tool_output_cap
 				out << RenderLine{
-					kind: .tool_output
-					text: '  … ${omitted} lines omitted'
-				}
-				for i in wrapped.len - tool_output_tail_lines .. wrapped.len {
-					out << RenderLine{
-						kind: .tool_output
-						text: '  ' + wrapped[i]
-					}
+					kind:     .tool_output
+					line_idx: idx
+					text:     '  … ${omitted} lines truncated (cap)'
 				}
 			}
 		} else {
@@ -1092,8 +1192,9 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			for i, part in wrapped {
 				text := if i == 0 { part } else { '  ' + part }
 				out << RenderLine{
-					kind: line.kind
-					text: text
+					kind:     line.kind
+					line_idx: idx
+					text:     text
 				}
 			}
 		}
