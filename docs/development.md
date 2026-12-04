@@ -100,9 +100,15 @@ make build    # debug binary at ./vale
 make run      # build, then run the TUI
 make test     # v test *.v
 make prod     # optimized -prod binary at ./vale
+make install  # build debug binary and install/update ~/.local/bin/vale
 make clean    # remove ./vale
 make help     # list targets
 ```
+
+Set `PREFIX` to choose another install prefix (the default is `~/.local`); use
+`DESTDIR` to stage an install, for example `make install PREFIX=/usr
+DESTDIR=/tmp/package`. Running `make install` again replaces the installed binary
+with the newly built debug version.
 
 `make test` targets the root sources explicitly for the same reason described
 under [Tests](#tests): `.` recurses into the gitignored `bobatea/` dependency.
