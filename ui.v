@@ -1,8 +1,13 @@
 module main
 
+import agent
 import bobatea
+import config
 import json2
+import logging
+import render
 import time
+import turn
 
 const input_max_rows = 8
 // cli-spinners' `sand` spinner; its 80 ms interval matches tick_interval.
@@ -54,7 +59,7 @@ const tool_summary_limit = 60
 // Maximum number of wrapped tool-output rows to render before adding a marker.
 const expanded_tool_output_cap = 2000
 
-enum LineKind {
+pub enum LineKind {
 	user
 	assistant
 	thinking
@@ -65,28 +70,29 @@ enum LineKind {
 	info
 }
 
-struct Line {
-mut:
+pub struct Line {
+pub mut:
 	kind         LineKind
 	text         string
 	markdown     bool
 	md_width     int
-	md_lines     []MdLine
+	md_lines     []render.MdLine
 	tool_call_id int  // 0 = not a tool header/output; >0 pairs header+output
 	expanded     bool // only meaningful on .tool header lines
 }
 
-struct AgentState {
-mut:
-	agent Agent
+pub struct AgentState {
+pub mut:
+	agent agent.Agent
 }
 
-struct App {
+pub struct App {
+pub mut:
+	cfg        config.Config
+	state      &AgentState = unsafe { nil }
+	transcript []Line
 mut:
-	cfg              Config
-	state            &AgentState = unsafe { nil }
-	mode             Mode        = .build
-	transcript       []Line
+	mode             agent.Mode = .build
 	input            []rune
 	cursor           int
 	busy             bool
@@ -111,7 +117,7 @@ mut:
 }
 
 struct AgentReplyMsg {
-	result TurnResult
+	result agent.TurnResult
 }
 
 struct TickMsg {}
@@ -128,11 +134,11 @@ fn copy_app(app App) App {
 	return app
 }
 
-fn (mut app App) init() bobatea.Cmd {
+pub fn (mut app App) init() bobatea.Cmd {
 	return bobatea.no_cmd
 }
 
-fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
+pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	mut cmd := bobatea.no_cmd
 	if msg is bobatea.KeyMsg {
 		cmd = app.handle_key(msg)
@@ -146,14 +152,14 @@ fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	return copy_app(app), cmd
 }
 
-fn current_reasoning_effort(cfg Config) string {
+fn current_reasoning_effort(cfg config.Config) string {
 	if cfg.effort != unsafe { nil } {
 		return cfg.effort.get()
 	}
 	if cfg.reasoning_effort != '' {
 		return cfg.reasoning_effort
 	}
-	return default_reasoning_effort
+	return config.default_reasoning_effort
 }
 
 fn (mut app App) cycle_reasoning_effort() {
@@ -171,13 +177,13 @@ fn (mut app App) cycle_reasoning_effort() {
 	}
 	next := app.cfg.reasoning_effort_levels[(index + 1) % app.cfg.reasoning_effort_levels.len]
 	if app.cfg.effort == unsafe { nil } {
-		app.cfg.effort = new_effort_selection(next)
+		app.cfg.effort = config.new_effort_selection(next)
 	} else {
 		app.cfg.effort.set(next)
 	}
 	app.cfg.reasoning_effort = next
 	app.cfg.logger.info('reasoning effort changed to ${next}')
-	save_reasoning_effort(app.cfg.reasoning_effort_path, next) or {
+	config.save_reasoning_effort(app.cfg.reasoning_effort_path, next) or {
 		warning := 'Could not save reasoning effort: ${err.msg()}'
 		app.cfg.logger.warn(warning)
 		app.transcript << Line{
@@ -328,7 +334,7 @@ fn (mut app App) submit() bobatea.Cmd {
 			return bobatea.no_cmd
 		}
 		app.cfg.logger.info('ui steer chars=${text.len}')
-		app.cfg.logger.debug('ui steer input=${log_preview(text, 200)}')
+		app.cfg.logger.debug('ui steer input=${logging.log_preview(text, 200)}')
 		app.state.agent.add_steer(text)
 		app.transcript << Line{
 			kind: .user
@@ -364,17 +370,17 @@ fn (mut app App) start_turn(text string) bobatea.Cmd {
 	app.last_tick_ms = time.now().unix_milli()
 	app.cfg.logger.info('ui turn dispatch mode=${app.mode} chars=${text.len}')
 	if text != '' {
-		app.cfg.logger.debug('ui turn input=${log_preview(text, 200)}')
+		app.cfg.logger.debug('ui turn input=${logging.log_preview(text, 200)}')
 	}
 	mut state := app.state
 	mode := app.mode
-	turn := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
+	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
 		result := state.agent.run_turn(text, mode)
 		return AgentReplyMsg{
 			result: result
 		}
 	})
-	return bobatea.batch(turn, tick_cmd())
+	return bobatea.batch(turn_cmd, tick_cmd())
 }
 
 fn (mut app App) handle_tick() bobatea.Cmd {
@@ -408,7 +414,7 @@ fn (mut app App) drain_events() int {
 	return count
 }
 
-fn (mut app App) handle_turn_event(event TurnEvent) {
+fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 	app.cfg.logger.debug('ui handle_turn_event kind=${event.kind} text_chars=${event.text.len} tool=${event.tool} buffered=${event.buffered}')
 	match event.kind {
 		.thinking {
@@ -496,7 +502,7 @@ fn (mut app App) begin_thought() {
 	app.cfg.logger.debug('ui begin_thought think_line=${app.think_line} think_started_ms=${app.think_started_ms}')
 }
 
-fn (mut app App) append_reasoning(event TurnEvent) {
+fn (mut app App) append_reasoning(event turn.TurnEvent) {
 	app.begin_thought()
 	now := time.now().unix_milli()
 	if app.think_first_ms == 0 {
@@ -922,7 +928,7 @@ fn input_view(layout InputLayout, max_rows int) ([]string, int) {
 	return layout.rows[offset..offset + limit], offset
 }
 
-fn (mut app App) view(mut ctx bobatea.Context) {
+pub fn (mut app App) view(mut ctx bobatea.Context) {
 	width := ctx.window_width()
 	height := ctx.window_height()
 	app.win_width = width
@@ -1078,7 +1084,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	ctx.set_cursor_position(cursor_x + 1, cursor_y + 1)
 }
 
-fn (mut app App) clone() bobatea.Model {
+pub fn (mut app App) clone() bobatea.Model {
 	return copy_app(app)
 }
 
@@ -1087,7 +1093,7 @@ struct RenderLine {
 	line_idx int // source transcript index
 mut:
 	text string
-	runs []MdRun
+	runs []render.MdRun
 }
 
 fn (mut app App) render_lines(width int) []RenderLine {
@@ -1106,7 +1112,7 @@ fn (mut app App) render_lines(width int) []RenderLine {
 				body_width = 10
 			}
 			if line.md_width != body_width || line.md_lines.len == 0 {
-				line.md_lines = render_markdown(line.text, body_width)
+				line.md_lines = render.render_markdown(line.text, body_width)
 				line.md_width = body_width
 				app.transcript[idx] = line
 			}
@@ -1225,6 +1231,25 @@ fn wrap_text(text string, width int) []string {
 		}
 	}
 	return out
+}
+
+fn md_style_color(style render.MdStyle) bobatea.Color {
+	return match style {
+		.heading, .strong { bobatea.Color{ r: 255, g: 255, b: 255 } }
+		.emphasis { bobatea.Color{ r: 200, g: 200, b: 200 } }
+		.code { bobatea.Color{ r: 230, g: 200, b: 100 } }
+		.link { bobatea.Color{ r: 100, g: 180, b: 255 } }
+		.struck, .dim { bobatea.Color{ r: 130, g: 130, b: 130 } }
+		.plain { bobatea.Color{ r: 230, g: 230, b: 230 } }
+	}
+}
+
+fn md_style_has_underline(style render.MdStyle) bool {
+	return style == .link
+}
+
+fn md_style_has_strikethrough(style render.MdStyle) bool {
+	return style == .struck
 }
 
 fn color_for(kind LineKind) bobatea.Color {

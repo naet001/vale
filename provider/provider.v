@@ -1,10 +1,13 @@
-module main
+module provider
 
+import config
 import json2
+import logging
 import net.http
 import strings
 import strconv
 import time
+import turn
 
 const stream_read_timeout = 2 * time.minute
 const stream_copy_limit = 1024 * 1024
@@ -50,7 +53,7 @@ fn retry_delay_ms(attempt int, retry_after string) i64 {
 	return delay
 }
 
-fn wait_for_retry(delay_ms i64, cancel &CancelToken) ! {
+fn wait_for_retry(delay_ms i64, cancel &turn.CancelToken) ! {
 	mut waited_ms := i64(0)
 	for waited_ms < delay_ms {
 		if cancel.is_cancelled() {
@@ -69,15 +72,15 @@ fn wait_for_retry(delay_ms i64, cancel &CancelToken) ! {
 	}
 }
 
-struct Provider {
+pub struct Provider {
 	base_url string
 	api_key  string
 	model    string
-	logger   Logger
-	effort   &EffortSelection = unsafe { nil }
+	logger   logging.Logger
+	effort   &config.EffortSelection = unsafe { nil }
 }
 
-fn new_provider(cfg Config) Provider {
+pub fn new_provider(cfg config.Config) Provider {
 	return Provider{
 		base_url: cfg.base_url
 		api_key:  cfg.api_key
@@ -95,46 +98,64 @@ struct ChatRequest {
 	reasoning_effort string
 }
 
-struct ChatMessage {
+pub struct ChatMessage {
+pub:
 	role         string
 	content      string
 	tool_calls   []ToolCall @[omitempty]
 	tool_call_id string     @[omitempty]
 }
 
-struct ToolCall {
-mut:
+pub struct ToolCall {
+pub mut:
 	id       string
 	typ      string @[json: 'type']
 	function FunctionCall
 }
 
-struct FunctionCall {
-mut:
+pub struct FunctionCall {
+pub mut:
 	name      string
 	arguments string
 }
 
-struct ToolDef {
+pub struct ToolDef {
+pub:
 	typ      string = 'function' @[json: 'type']
 	function FunctionDef
 }
 
-struct FunctionDef {
+pub struct FunctionDef {
+pub:
 	name        string
 	description string
 	parameters  Schema
 }
 
-struct Schema {
+pub struct Schema {
+pub:
 	typ        string = 'object' @[json: 'type']
 	properties map[string]Property
 	required   []string @[omitempty]
 }
 
-struct Property {
+pub struct Property {
+pub:
 	typ         string @[json: 'type']
 	description string
+}
+
+// tool_names renders tool names for log lines. The provider and the agent both
+// log the active tool set.
+pub fn tool_names(tools []ToolDef) string {
+	if tools.len == 0 {
+		return '-'
+	}
+	mut names := []string{cap: tools.len}
+	for def in tools {
+		names << def.function.name
+	}
+	return names.join(',')
 }
 
 struct ChatResponse {
@@ -208,11 +229,11 @@ struct StreamFunction {
 }
 
 fn encode_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_effort(model, messages, tools, false, default_reasoning_effort)
+	return encode_chat_request_with_effort(model, messages, tools, false, config.default_reasoning_effort)
 }
 
 fn encode_stream_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_effort(model, messages, tools, true, default_reasoning_effort)
+	return encode_chat_request_with_effort(model, messages, tools, true, config.default_reasoning_effort)
 }
 
 fn encode_chat_request_with_effort(model string, messages []ChatMessage, tools []ToolDef, stream bool, effort string) string {
@@ -307,9 +328,9 @@ fn (mut p SseParser) finish() []string {
 @[heap]
 struct SseState {
 mut:
-	events          chan TurnEvent
-	cancel          &CancelToken
-	logger          Logger
+	events          chan turn.TurnEvent
+	cancel          &turn.CancelToken
+	logger          logging.Logger
 	parser          SseParser
 	content         strings.Builder
 	tool_calls      map[int]ToolCall
@@ -353,7 +374,7 @@ fn (mut s SseState) handle_event(data string) ! {
 		return
 	}
 	chunk := json2.decode[StreamChunk](payload) or {
-		s.logger.warn('sse invalid event=${s.event_count} payload=${log_preview(payload, 300)} error=${err}')
+		s.logger.warn('sse invalid event=${s.event_count} payload=${logging.log_preview(payload, 300)} error=${err}')
 		return error('invalid stream event: ${err}')
 	}
 	s.saw_event = true
@@ -365,15 +386,15 @@ fn (mut s SseState) handle_event(data string) ! {
 		if reasoning != '' {
 			s.reasoning_chars += reasoning.len
 			s.logger.debug('sse reasoning event=${s.event_count} chars=${reasoning.len} total_reasoning_chars=${s.reasoning_chars}')
-			s.events <- TurnEvent{
+			s.events <- turn.TurnEvent{
 				kind: .reasoning_delta
 				text: reasoning
 			}
 		}
 		if choice.delta.content != '' {
 			s.content.write_string(choice.delta.content)
-			s.logger.debug('sse content event=${s.event_count} chars=${choice.delta.content.len} preview=${log_preview(choice.delta.content, 160)}')
-			s.events <- TurnEvent{
+			s.logger.debug('sse content event=${s.event_count} chars=${choice.delta.content.len} preview=${logging.log_preview(choice.delta.content, 160)}')
+			s.events <- turn.TurnEvent{
 				kind: .text_delta
 				text: choice.delta.content
 			}
@@ -444,24 +465,24 @@ fn provider_request_error(message string, code int) string {
 	return 'request failed: ${message}'
 }
 
-fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ChatMessage {
+pub fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan turn.TurnEvent, cancel &turn.CancelToken) !ChatMessage {
 	started := time.now()
 	mut retry_count := 0
 	for {
 		attempt := p.chat_once(messages, tools, events, cancel)!
 		if attempt.status == 200 {
-			p.logger.info('provider request completed elapsed_ms=${elapsed_ms(started)}')
+			p.logger.info('provider request completed elapsed_ms=${logging.elapsed_ms(started)}')
 			return attempt.message
 		}
 		if !retryable_status(attempt.status) || retry_count >= retry_max_retries {
-			p.logger.error('provider api error status=${attempt.status} body=${log_preview(attempt.body, 300)}')
+			p.logger.error('provider api error status=${attempt.status} body=${logging.log_preview(attempt.body, 300)}')
 			return error(api_error_message(attempt.status, attempt.body))
 		}
 		delay_ms := retry_delay_ms(retry_count, attempt.retry_after)
 		retry_count++
 		label := if attempt.status == 429 { 'rate limited' } else { 'provider unavailable' }
 		p.logger.warn('provider retry status=${attempt.status} attempt=${retry_count}/${retry_max_retries} delay_ms=${delay_ms} retry_after=${attempt.retry_after}')
-		events <- TurnEvent{
+		events <- turn.TurnEvent{
 			kind: .retry
 			text: '${label}; retrying in ${delay_ms / 1_000}s (${retry_count}/${retry_max_retries})'
 		}
@@ -469,17 +490,17 @@ fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events chan Tu
 			p.logger.info('provider retry cancelled status=${attempt.status} attempt=${retry_count}')
 			return err
 		}
-		events <- TurnEvent{
+		events <- turn.TurnEvent{
 			kind: .thinking
 		}
 	}
 }
 
-fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events chan TurnEvent, cancel &CancelToken) !ProviderAttempt {
+fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events chan turn.TurnEvent, cancel &turn.CancelToken) !ProviderAttempt {
 	started := time.now()
 	effort := p.effort.get()
 	body := encode_chat_request_with_effort(p.model, messages, tools, true, effort)
-	p.logger.info('provider chat_once start model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${agent_tool_names(tools)} body_chars=${body.len} base_url=${p.base_url}')
+	p.logger.info('provider chat_once start model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${tool_names(tools)} body_chars=${body.len} base_url=${p.base_url}')
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)
 	req.add_header(.authorization, 'Bearer ${p.api_key}')
 	req.add_header(.content_type, 'application/json')
@@ -498,51 +519,51 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 	}
 	req.user_ptr = voidptr(state)
 	req.on_progress_body = sse_progress
-	p.logger.debug('provider http request sent elapsed_ms=${elapsed_ms(started)}')
+	p.logger.debug('provider http request sent elapsed_ms=${logging.elapsed_ms(started)}')
 	resp := req.do() or {
 		if cancel.is_cancelled() || err.msg().contains('cancelled') {
-			p.logger.info('provider cancelled request elapsed_ms=${elapsed_ms(started)}')
+			p.logger.info('provider cancelled request elapsed_ms=${logging.elapsed_ms(started)}')
 			return error('cancelled')
 		}
 		if provider_response_complete_after_eintr(err.code(), state.done) {
-			p.logger.warn('provider stream completed before EINTR elapsed_ms=${elapsed_ms(started)}')
+			p.logger.warn('provider stream completed before EINTR elapsed_ms=${logging.elapsed_ms(started)}')
 			return ProviderAttempt{
 				status:  200
 				message: state.message()
 			}
 		}
 		failure := provider_request_error(err.msg(), err.code())
-		p.logger.error('provider request failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(failure, 300)}')
+		p.logger.error('provider request failed elapsed_ms=${logging.elapsed_ms(started)} error=${logging.log_preview(failure, 300)}')
 		return error(failure)
 	}
-	p.logger.info('provider response received status=${resp.status_code} elapsed_ms=${elapsed_ms(started)} headers=${resp.header.keys().join(',')}')
+	p.logger.info('provider response received status=${resp.status_code} elapsed_ms=${logging.elapsed_ms(started)} headers=${resp.header.keys().join(',')}')
 	if resp.status_code != 200 {
 		if retryable_status(resp.status_code) {
 			retry_after := resp.header.get(.retry_after) or { '' }
-			p.logger.warn('provider response status=${resp.status_code} retry_after=${retry_after} elapsed_ms=${elapsed_ms(started)}')
+			p.logger.warn('provider response status=${resp.status_code} retry_after=${retry_after} elapsed_ms=${logging.elapsed_ms(started)}')
 			return ProviderAttempt{
 				status:      resp.status_code
 				body:        resp.body
 				retry_after: retry_after
 			}
 		}
-		p.logger.error('provider api error status=${resp.status_code} body=${log_preview(resp.body, 300)}')
+		p.logger.error('provider api error status=${resp.status_code} body=${logging.log_preview(resp.body, 300)}')
 		return error(api_error_message(resp.status_code, resp.body))
 	}
 	state.finish() or {
 		if cancel.is_cancelled() {
-			p.logger.info('provider cancelled stream elapsed_ms=${elapsed_ms(started)}')
+			p.logger.info('provider cancelled stream elapsed_ms=${logging.elapsed_ms(started)}')
 			return error('cancelled')
 		}
-		p.logger.error('provider stream failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
+		p.logger.error('provider stream failed elapsed_ms=${logging.elapsed_ms(started)} error=${logging.log_preview(err.msg(), 300)}')
 		return err
 	}
 	if cancel.is_cancelled() {
-		p.logger.info('provider cancelled after stream elapsed_ms=${elapsed_ms(started)}')
+		p.logger.info('provider cancelled after stream elapsed_ms=${logging.elapsed_ms(started)}')
 		return error('cancelled')
 	}
 	if state.saw_event {
-		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} reasoning_chars=${state.reasoning_chars} tool_calls=${state.tool_calls.len} elapsed_ms=${elapsed_ms(started)}')
+		p.logger.info('stream done events=${state.event_count} content_chars=${state.content.len} reasoning_chars=${state.reasoning_chars} tool_calls=${state.tool_calls.len} elapsed_ms=${logging.elapsed_ms(started)}')
 		return ProviderAttempt{
 			status:  resp.status_code
 			message: state.message()
@@ -550,23 +571,23 @@ fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events ch
 	}
 	// A provider that ignores `stream: true` still sends a complete JSON body.
 	// Decode it and emit the text once so the UI renders it like a stream.
-	p.logger.info('provider returned a buffered response elapsed_ms=${elapsed_ms(started)}')
+	p.logger.info('provider returned a buffered response elapsed_ms=${logging.elapsed_ms(started)}')
 	msg := decode_chat_response(resp.body) or {
-		p.logger.error('provider decode failed elapsed_ms=${elapsed_ms(started)} error=${log_preview(err.msg(), 300)}')
+		p.logger.error('provider decode failed elapsed_ms=${logging.elapsed_ms(started)} error=${logging.log_preview(err.msg(), 300)}')
 		return err
 	}
 	reasoning := decode_reasoning(resp.body)
 	if reasoning != '' {
 		p.logger.debug('fallback reasoning chars=${reasoning.len}')
-		events <- TurnEvent{
+		events <- turn.TurnEvent{
 			kind:     .reasoning_delta
 			text:     reasoning
 			buffered: true
 		}
 	}
 	if msg.content != '' {
-		p.logger.debug('fallback content chars=${msg.content.len} preview=${log_preview(msg.content, 300)}')
-		events <- TurnEvent{
+		p.logger.debug('fallback content chars=${msg.content.len} preview=${logging.log_preview(msg.content, 300)}')
+		events <- turn.TurnEvent{
 			kind: .text_delta
 			text: msg.content
 		}

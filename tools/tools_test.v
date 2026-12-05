@@ -1,6 +1,7 @@
-module main
+module tools
 
 import os
+import provider
 import time
 
 fn temp_test_dir(name string) string {
@@ -64,10 +65,10 @@ fn test_execute_tool_dispatches_json_arguments() {
 	path := os.join_path(dir, 'note.txt')
 	os.write_file(path, 'dispatch works') or { panic(err) }
 
-	result := execute_tool(ToolCall{
+	result := execute_tool(provider.ToolCall{
 		id:       'call_1'
 		typ:      'function'
-		function: FunctionCall{
+		function: provider.FunctionCall{
 			name:      'read'
 			arguments: '{"path":"${path}"}'
 		}
@@ -77,10 +78,10 @@ fn test_execute_tool_dispatches_json_arguments() {
 }
 
 fn test_execute_tool_rejects_invalid_arguments() {
-	result := execute_tool(ToolCall{
+	result := execute_tool(provider.ToolCall{
 		id:       'call_2'
 		typ:      'function'
-		function: FunctionCall{
+		function: provider.FunctionCall{
 			name:      'read'
 			arguments: 'not json'
 		}

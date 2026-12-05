@@ -1,6 +1,7 @@
-module main
+module config
 
 import json2
+import logging
 import os
 import strconv
 import sync
@@ -8,20 +9,21 @@ import toml
 
 const default_base_url = 'https://api.openai.com/v1'
 const default_max_steps = 500
-const default_reasoning_effort = 'medium'
+pub const default_reasoning_effort = 'medium'
 const default_reasoning_effort_levels = ['low', 'medium', 'high']
 const config_dir_name = 'vale'
 const config_file_name = 'config.toml'
 
-struct Config {
+pub struct Config {
+pub:
 	api_key   string
 	base_url  string
 	model     string
 	max_steps int
 	log_level string
 	log_file  string
-mut:
-	logger                   Logger
+pub mut:
+	logger                   logging.Logger
 	reasoning_effort         string
 	reasoning_effort_levels  []string
 	reasoning_effort_warning string
@@ -30,19 +32,19 @@ mut:
 }
 
 @[heap]
-struct EffortSelection {
+pub struct EffortSelection {
 mut:
 	mu      &sync.Mutex = sync.new_mutex()
 	current string
 }
 
-fn new_effort_selection(current string) &EffortSelection {
+pub fn new_effort_selection(current string) &EffortSelection {
 	return &EffortSelection{
 		current: current
 	}
 }
 
-fn (e &EffortSelection) get() string {
+pub fn (e &EffortSelection) get() string {
 	if e == unsafe { nil } {
 		return default_reasoning_effort
 	}
@@ -53,7 +55,7 @@ fn (e &EffortSelection) get() string {
 	return e.current
 }
 
-fn (mut e EffortSelection) set(value string) {
+pub fn (mut e EffortSelection) set(value string) {
 	e.mu.lock()
 	e.current = value
 	e.mu.unlock()
@@ -73,7 +75,7 @@ mut:
 	reasoning_effort_levels_configured bool
 }
 
-fn config_path() string {
+pub fn config_path() string {
 	xdg := os.getenv('XDG_CONFIG_HOME')
 	if xdg != '' {
 		return os.join_path(xdg, config_dir_name, config_file_name)
@@ -135,7 +137,7 @@ fn set_toml_string_line(lines []string, key string, value string) []string {
 	return set_toml_value_line(lines, key, json2.encode(value))
 }
 
-fn save_reasoning_effort(path string, effort string) ! {
+pub fn save_reasoning_effort(path string, effort string) ! {
 	if path == '' {
 		return error('config path is unavailable')
 	}
@@ -162,7 +164,7 @@ fn save_reasoning_effort(path string, effort string) ! {
 	os.chmod(path, 0o600) or { return error('cannot restrict config permissions ${path}: ${err}') }
 }
 
-fn load_config() !Config {
+pub fn load_config() !Config {
 	return load_config_from(config_path())
 }
 
@@ -227,9 +229,9 @@ fn load_config_from(path string) !Config {
 		log_level_origin = 'log_level in ${path}'
 	}
 	if log_level == '' {
-		log_level = default_log_level
+		log_level = logging.default_log_level
 	}
-	validate_log_level(log_level, log_level_origin) or { return error(err.msg()) }
+	logging.validate_log_level(log_level, log_level_origin) or { return error(err.msg()) }
 
 	mut log_file := os.getenv('VALE_LOG_FILE').trim_space()
 	if log_file == '' {

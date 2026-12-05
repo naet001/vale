@@ -1,9 +1,10 @@
-module main
+module logging
 
 import log
 import os
+import time
 
-const default_log_level = 'info'
+pub const default_log_level = 'info'
 const log_level_names = 'off, error, warn, info, debug'
 const log_dir_name = 'vale'
 const log_file_name = 'vale.log'
@@ -11,9 +12,10 @@ const log_file_name = 'vale.log'
 // Logger is a thin, nil-safe wrapper around the standard thread-safe logger.
 // A zero value does nothing, so callers never need to check whether logging is
 // configured. The TUI owns the terminal, so production logging goes to a file.
-struct Logger {
+pub struct Logger {
 	inner &log.ThreadSafeLog = unsafe { nil }
-	path  string
+pub:
+	path string
 }
 
 fn parse_log_level(raw string) !log.Level {
@@ -43,7 +45,7 @@ fn parse_log_level(raw string) !log.Level {
 	}
 }
 
-fn validate_log_level(raw string, origin string) ! {
+pub fn validate_log_level(raw string, origin string) ! {
 	parse_log_level(raw) or { return error('${origin} ${err}') }
 }
 
@@ -63,7 +65,7 @@ fn default_log_path() string {
 
 // log_preview keeps a log line single-line and bounded. It is used for user
 // prompts, tool arguments, and stream payloads at debug level.
-fn log_preview(text string, limit int) string {
+pub fn log_preview(text string, limit int) string {
 	if limit < 1 {
 		return ''
 	}
@@ -75,7 +77,7 @@ fn log_preview(text string, limit int) string {
 	return runes[..limit].string() + '...'
 }
 
-fn new_logger(level_name string, path string) Logger {
+pub fn new_logger(level_name string, path string) Logger {
 	level := parse_log_level(level_name) or {
 		eprintln('vale: logging disabled: ${err}')
 		return Logger{}
@@ -123,32 +125,38 @@ fn new_logger(level_name string, path string) Logger {
 	}
 }
 
-fn (l Logger) enabled() bool {
+// elapsed_ms returns milliseconds since start for log messages. It lives here
+// so the provider and the agent can share it without importing each other.
+pub fn elapsed_ms(start time.Time) i64 {
+	return time.now().unix_milli() - start.unix_milli()
+}
+
+pub fn (l Logger) enabled() bool {
 	return l.inner != unsafe { nil }
 }
 
-fn (l Logger) info(message string) {
+pub fn (l Logger) info(message string) {
 	if l.inner != unsafe { nil } {
 		mut inner := l.inner
 		inner.info(message)
 	}
 }
 
-fn (l Logger) debug(message string) {
+pub fn (l Logger) debug(message string) {
 	if l.inner != unsafe { nil } {
 		mut inner := l.inner
 		inner.debug(message)
 	}
 }
 
-fn (l Logger) warn(message string) {
+pub fn (l Logger) warn(message string) {
 	if l.inner != unsafe { nil } {
 		mut inner := l.inner
 		inner.warn(message)
 	}
 }
 
-fn (l Logger) error(message string) {
+pub fn (l Logger) error(message string) {
 	if l.inner != unsafe { nil } {
 		mut inner := l.inner
 		inner.error(message)

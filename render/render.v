@@ -1,11 +1,10 @@
-module main
+module render
 
 import x.markdown
-import bobatea
 
 const md_max_nesting = 32
 
-enum MdStyle {
+pub enum MdStyle {
 	plain
 	dim
 	heading
@@ -16,14 +15,14 @@ enum MdStyle {
 	struck
 }
 
-struct MdRun {
-mut:
+pub struct MdRun {
+pub mut:
 	text  string
 	style MdStyle
 }
 
-struct MdLine {
-mut:
+pub struct MdLine {
+pub mut:
 	runs []MdRun
 }
 
@@ -48,7 +47,7 @@ fn new_markdown_renderer(width int) MarkdownRenderer {
 	}
 }
 
-fn render_markdown(src string, width int) []MdLine {
+pub fn render_markdown(src string, width int) []MdLine {
 	mut renderer := new_markdown_renderer(width)
 	mut md := markdown.Markdown.new(renderer.opts)
 	doc := md.parse(src)
@@ -497,23 +496,4 @@ fn (mut r MarkdownRenderer) render_image(node &markdown.Node) {
 
 fn md_int_max(a int, b int) int {
 	return if a > b { a } else { b }
-}
-
-fn md_style_color(style MdStyle) bobatea.Color {
-	return match style {
-		.heading, .strong { bobatea.Color{ r: 255, g: 255, b: 255 } }
-		.emphasis { bobatea.Color{ r: 200, g: 200, b: 200 } }
-		.code { bobatea.Color{ r: 230, g: 200, b: 100 } }
-		.link { bobatea.Color{ r: 100, g: 180, b: 255 } }
-		.struck, .dim { bobatea.Color{ r: 130, g: 130, b: 130 } }
-		.plain { bobatea.Color{ r: 230, g: 230, b: 230 } }
-	}
-}
-
-fn md_style_has_underline(style MdStyle) bool {
-	return style == .link
-}
-
-fn md_style_has_strikethrough(style MdStyle) bool {
-	return style == .struck
 }

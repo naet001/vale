@@ -1,12 +1,14 @@
-module main
+module tools
 
 import json2
 import os
+import provider
 
 const tool_output_limit = 64 * 1024
 const default_bash_timeout = 30
 
-struct ToolResult {
+pub struct ToolResult {
+pub:
 	name    string
 	content string
 }
@@ -110,7 +112,7 @@ fn tool_bash(command string) ToolResult {
 	return tool_bash_with_timeout(command, default_bash_timeout)
 }
 
-fn execute_tool(call ToolCall) ToolResult {
+pub fn execute_tool(call provider.ToolCall) ToolResult {
 	args := json2.decode[map[string]string](call.function.arguments) or {
 		return ToolResult{
 			name:    call.function.name
@@ -136,14 +138,14 @@ fn execute_tool(call ToolCall) ToolResult {
 	}
 }
 
-fn read_tool_def() ToolDef {
-	return ToolDef{
-		function: FunctionDef{
+pub fn read_tool_def() provider.ToolDef {
+	return provider.ToolDef{
+		function: provider.FunctionDef{
 			name:        'read'
 			description: 'Read a file from disk. Returns the file contents.'
-			parameters:  Schema{
+			parameters:  provider.Schema{
 				properties: {
-					'path': Property{
+					'path': provider.Property{
 						typ:         'string'
 						description: 'Path of the file to read.'
 					}
@@ -154,18 +156,18 @@ fn read_tool_def() ToolDef {
 	}
 }
 
-fn write_tool_def() ToolDef {
-	return ToolDef{
-		function: FunctionDef{
+fn write_tool_def() provider.ToolDef {
+	return provider.ToolDef{
+		function: provider.FunctionDef{
 			name:        'write'
 			description: 'Write a file to disk, creating parent directories and overwriting existing files.'
-			parameters:  Schema{
+			parameters:  provider.Schema{
 				properties: {
-					'path':    Property{
+					'path':    provider.Property{
 						typ:         'string'
 						description: 'Path of the file to write.'
 					}
-					'content': Property{
+					'content': provider.Property{
 						typ:         'string'
 						description: 'Full contents to write to the file.'
 					}
@@ -176,14 +178,14 @@ fn write_tool_def() ToolDef {
 	}
 }
 
-fn bash_tool_def() ToolDef {
-	return ToolDef{
-		function: FunctionDef{
+fn bash_tool_def() provider.ToolDef {
+	return provider.ToolDef{
+		function: provider.FunctionDef{
 			name:        'bash'
 			description: 'Run a shell command and return its output. Commands time out after ${default_bash_timeout} seconds.'
-			parameters:  Schema{
+			parameters:  provider.Schema{
 				properties: {
-					'command': Property{
+					'command': provider.Property{
 						typ:         'string'
 						description: 'Shell command to run.'
 					}
@@ -194,6 +196,6 @@ fn bash_tool_def() ToolDef {
 	}
 }
 
-fn all_tool_defs() []ToolDef {
+pub fn all_tool_defs() []provider.ToolDef {
 	return [read_tool_def(), write_tool_def(), bash_tool_def()]
 }

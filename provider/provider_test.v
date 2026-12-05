@@ -1,4 +1,6 @@
-module main
+module provider
+
+import turn
 
 fn test_retryable_status_matches_rate_limit_and_unavailable() {
 	assert retryable_status(429)
@@ -28,7 +30,7 @@ fn test_retry_after_seconds_overrides_backoff_and_caps() {
 }
 
 fn test_retry_wait_returns_when_cancelled() {
-	mut cancel := new_cancel_token()
+	mut cancel := turn.new_cancel_token()
 	cancel.cancel()
 	wait_for_retry(10_000, &cancel) or {
 		assert err.msg() == 'cancelled'
@@ -157,10 +159,10 @@ fn test_sse_parser_finishes_unterminated_event() {
 	assert parser.finish() == ['tail']
 }
 
-fn drain_text(events chan TurnEvent) string {
+fn drain_text(events chan turn.TurnEvent) string {
 	mut text := ''
 	for {
-		mut event := TurnEvent{}
+		mut event := turn.TurnEvent{}
 		if events.try_pop(mut event) != .success {
 			break
 		}
@@ -170,8 +172,8 @@ fn drain_text(events chan TurnEvent) string {
 }
 
 fn test_stream_state_accumulates_text_and_tool_fragments() {
-	events := chan TurnEvent{cap: 16}
-	mut cancel := new_cancel_token()
+	events := chan turn.TurnEvent{cap: 16}
+	mut cancel := turn.new_cancel_token()
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -203,8 +205,8 @@ fn test_stream_state_accumulates_text_and_tool_fragments() {
 }
 
 fn test_stream_state_marks_done() {
-	events := chan TurnEvent{cap: 4}
-	mut cancel := new_cancel_token()
+	events := chan turn.TurnEvent{cap: 4}
+	mut cancel := turn.new_cancel_token()
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -218,9 +220,9 @@ fn test_stream_state_marks_done() {
 }
 
 fn test_stream_state_stops_when_cancelled() {
-	mut cancel := new_cancel_token()
+	mut cancel := turn.new_cancel_token()
 	cancel.cancel()
-	events := chan TurnEvent{cap: 4}
+	events := chan turn.TurnEvent{cap: 4}
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -239,8 +241,8 @@ fn test_pick_reasoning_prefers_reasoning_content() {
 }
 
 fn test_stream_state_emits_reasoning_without_polluting_content() {
-	events := chan TurnEvent{cap: 8}
-	mut cancel := new_cancel_token()
+	events := chan turn.TurnEvent{cap: 8}
+	mut cancel := turn.new_cancel_token()
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -260,7 +262,7 @@ fn test_stream_state_emits_reasoning_without_polluting_content() {
 	mut reasoning := ''
 	mut content := ''
 	for {
-		mut event := TurnEvent{}
+		mut event := turn.TurnEvent{}
 		if events.try_pop(mut event) != .success {
 			break
 		}
@@ -278,8 +280,8 @@ fn test_stream_state_emits_reasoning_without_polluting_content() {
 }
 
 fn test_stream_state_reads_reasoning_fallback_field() {
-	events := chan TurnEvent{cap: 4}
-	mut cancel := new_cancel_token()
+	events := chan turn.TurnEvent{cap: 4}
+	mut cancel := turn.new_cancel_token()
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -288,7 +290,7 @@ fn test_stream_state_reads_reasoning_fallback_field() {
 		assert false, err.msg()
 		return
 	}
-	mut event := TurnEvent{}
+	mut event := turn.TurnEvent{}
 	assert events.try_pop(mut event) == .success
 	assert event.kind == .reasoning_delta
 	assert event.text == 'think'
@@ -296,8 +298,8 @@ fn test_stream_state_reads_reasoning_fallback_field() {
 }
 
 fn test_stream_state_prefers_reasoning_content_in_one_chunk() {
-	events := chan TurnEvent{cap: 4}
-	mut cancel := new_cancel_token()
+	events := chan turn.TurnEvent{cap: 4}
+	mut cancel := turn.new_cancel_token()
 	mut state := &SseState{
 		events: events
 		cancel: &cancel
@@ -306,7 +308,7 @@ fn test_stream_state_prefers_reasoning_content_in_one_chunk() {
 		assert false, err.msg()
 		return
 	}
-	mut event := TurnEvent{}
+	mut event := turn.TurnEvent{}
 	assert events.try_pop(mut event) == .success
 	assert event.text == 'keep'
 }

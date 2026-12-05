@@ -1,7 +1,10 @@
 module main
 
+import agent
 import bobatea
+import config
 import time
+import turn
 
 fn key(name string) bobatea.KeyMsg {
 	return bobatea.KeyMsg{
@@ -20,7 +23,7 @@ fn typed(text string) bobatea.KeyMsg {
 fn make_app() App {
 	return App{
 		state:      &AgentState{
-			agent: new_agent(Config{
+			agent: agent.new_agent(config.Config{
 				max_steps: 1
 			})
 		}
@@ -40,7 +43,7 @@ fn test_tab_toggles_mode() {
 
 fn test_alt_tab_cycles_effort_without_changing_mode() {
 	mut app := App{
-		cfg: Config{
+		cfg: config.Config{
 			reasoning_effort:        'medium'
 			reasoning_effort_levels: ['low', 'medium', 'high']
 		}
@@ -134,14 +137,14 @@ fn test_ctrl_c_cancels_a_busy_turn() {
 	app.busy = true
 	cmd := app.handle_key(key('ctrl+c'))
 	assert cmd is bobatea.NoCmd
-	assert app.state.agent.cancel.is_cancelled()
+	assert app.state.agent.is_cancelled()
 }
 
 fn test_ctrl_c_while_idle_does_nothing() {
 	mut app := make_app()
 	cmd := app.handle_key(key('ctrl+c'))
 	assert cmd is bobatea.NoCmd
-	assert !app.state.agent.cancel.is_cancelled()
+	assert !app.state.agent.is_cancelled()
 }
 
 fn test_enter_with_empty_input_does_nothing() {
@@ -200,9 +203,9 @@ fn test_reply_appends_steps_and_text() {
 		busy: true
 	}
 	app.handle_reply(AgentReplyMsg{
-		result: TurnResult{
+		result: agent.TurnResult{
 			steps: [
-				TurnStep{
+				agent.TurnStep{
 					tool:   'read'
 					args:   '{"path":"main.v"}'
 					result: 'module main'
@@ -223,7 +226,7 @@ fn test_reply_error_is_shown() {
 		busy: true
 	}
 	app.handle_reply(AgentReplyMsg{
-		result: TurnResult{
+		result: agent.TurnResult{
 			error: 'network down'
 		}
 	})
@@ -237,7 +240,7 @@ fn test_reply_cancel_is_an_info_line() {
 		busy: true
 	}
 	app.handle_reply(AgentReplyMsg{
-		result: TurnResult{
+		result: agent.TurnResult{
 			error: 'cancelled'
 		}
 	})
@@ -249,8 +252,8 @@ fn test_reply_cancel_is_an_info_line() {
 
 fn test_cancelled_partial_assistant_message_is_markdown() {
 	mut app := App{ busy: true }
-	app.handle_turn_event(TurnEvent{ kind: .text_delta, text: '# Partial' })
-	app.handle_reply(AgentReplyMsg{ result: TurnResult{ error: 'cancelled' } })
+	app.handle_turn_event(turn.TurnEvent{ kind: .text_delta, text: '# Partial' })
+	app.handle_reply(AgentReplyMsg{ result: agent.TurnResult{ error: 'cancelled' } })
 	assert app.transcript.len == 2
 	assert app.transcript[0].text == '# Partial'
 	assert app.transcript[0].markdown
@@ -263,7 +266,7 @@ fn test_retry_event_updates_activity() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .retry
 		text: 'rate limited; retrying in 2s (1/4)'
 	})
@@ -274,15 +277,15 @@ fn test_streaming_text_updates_one_assistant_line() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_delta
 		text: 'hel'
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_delta
 		text: 'lo'
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_end
 	})
 	assert app.transcript.len == 1
@@ -296,12 +299,12 @@ fn test_tool_events_are_rendered() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .tool_start
 		tool: 'read'
 		args: '{"path":"main.v"}'
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind:   .tool_result
 		tool:   'read'
 		result: 'module main'
@@ -351,12 +354,12 @@ fn test_reply_does_not_duplicate_streamed_text() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_delta
 		text: 'hello'
 	})
 	app.handle_reply(AgentReplyMsg{
-		result: TurnResult{
+		result: agent.TurnResult{
 			text: 'hello'
 		}
 	})
@@ -367,7 +370,7 @@ fn test_reply_does_not_duplicate_streamed_text() {
 
 fn test_fallback_response_is_markdown() {
 	mut app := App{ busy: true }
-	app.handle_reply(AgentReplyMsg{ result: TurnResult{ text: '**ready**' } })
+	app.handle_reply(AgentReplyMsg{ result: agent.TurnResult{ text: '**ready**' } })
 	assert app.transcript.len == 1
 	assert app.transcript[0].markdown
 	lines := app.render_lines(40)
@@ -381,7 +384,7 @@ fn test_reply_starts_a_follow_up_for_a_late_steer() {
 	app.busy = true
 	app.state.agent.add_steer('one more thing')
 	cmd := app.handle_reply(AgentReplyMsg{
-		result: TurnResult{}
+		result: agent.TurnResult{}
 	})
 	assert cmd is bobatea.BatchCmd
 	assert app.busy == true
@@ -785,7 +788,7 @@ fn test_tick_stops_when_idle() {
 fn test_tick_drains_turn_events() {
 	mut app := make_app()
 	app.busy = true
-	app.state.agent.emit(TurnEvent{
+	app.state.agent.emit(turn.TurnEvent{
 		kind: .text_delta
 		text: 'hi'
 	})
@@ -799,10 +802,10 @@ fn test_thinking_block_streams_and_collapses() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .reasoning_delta
 		text: 'first step'
 	})
@@ -815,7 +818,7 @@ fn test_thinking_block_streams_and_collapses() {
 
 	app.think_first_ms = 5_000
 	app.think_last_ms = 17_000
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_delta
 		text: 'answer'
 	})
@@ -832,7 +835,7 @@ fn test_open_thought_header_uses_the_spinner() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
 	app.spinner = 0
@@ -851,10 +854,10 @@ fn test_collapsed_thought_header_is_static() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .reasoning_delta
 		text: 'step'
 	})
@@ -871,11 +874,11 @@ fn test_thought_without_reasoning_uses_wall_clock() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
 	app.think_started_ms = time.now().unix_milli() - 12_000
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_end
 	})
 	assert app.transcript.len == 1
@@ -887,16 +890,16 @@ fn test_buffered_reasoning_uses_request_wall_clock() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
 	app.think_started_ms = time.now().unix_milli() - 8_000
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind:     .reasoning_delta
 		text:     'batch'
 		buffered: true
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .text_delta
 		text: 'answer'
 	})
@@ -907,17 +910,17 @@ fn test_cancelled_thought_freezes_duration() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .reasoning_delta
 		text: 'half'
 	})
 	app.think_first_ms = 1_000
 	app.think_last_ms = 9_000
 	app.handle_reply(AgentReplyMsg{
-		result: TurnResult{
+		result: agent.TurnResult{
 			error: 'cancelled'
 		}
 	})
@@ -962,14 +965,14 @@ fn test_retry_keeps_one_thinking_block() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .retry
 		text: 'rate limited; retrying in 2s (1/4)'
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
 	assert app.transcript.len == 1
@@ -981,16 +984,16 @@ fn test_tool_start_finalizes_the_thought() {
 	mut app := App{
 		busy: true
 	}
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .thinking
 	})
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .reasoning_delta
 		text: 'check the file'
 	})
 	app.think_first_ms = 2_000
 	app.think_last_ms = 5_000
-	app.handle_turn_event(TurnEvent{
+	app.handle_turn_event(turn.TurnEvent{
 		kind: .tool_start
 		tool: 'read'
 		args: '{"path":"main.v"}'

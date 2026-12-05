@@ -1,4 +1,4 @@
-module main
+module render
 
 fn test_render_heading() {
 	lines := render_markdown('# Hello\n\nWorld', 40)

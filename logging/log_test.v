@@ -1,4 +1,4 @@
-module main
+module logging
 
 import os
 import time
