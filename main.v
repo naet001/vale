@@ -31,7 +31,7 @@ fn main() {
 		transcript: [
 			Line{
 				kind: .info
-				text: 'vale — coding agent. Tab switches plan/build; Alt+Tab cycles reasoning effort.'
+				text: 'vale — coding agent. Type / for commands; Tab switches plan/build; Alt+Tab cycles reasoning effort.'
 			},
 		]
 	}

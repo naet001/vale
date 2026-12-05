@@ -161,7 +161,7 @@ source patch to this Vale repository; it belongs in the V checkout.
 
 ```sh
 make fmt
-make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render
+make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands
 ```
 
 The package list is explicit: `.` would recurse into the gitignored `bobatea/`
@@ -178,10 +178,11 @@ The suite is split by package:
 | `provider/provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
 | `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
 | `tools/tools_test.v` | read/write/edit/bash behavior, truncation, timeout |
-| `ui_test.v` (root) | Input editing and layout, keys, tick/spinner, streaming rendering |
+| `ui_test.v` (root) | Input editing and layout, keys, command palette, tick/spinner, streaming rendering |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
 | `main_test.v` (root) | Quit key handling |
 | `render/render_test.v` | Markdown rendering and reflow |
+| `commands/commands_test.v` | Command registry, fuzzy scoring/filtering, `/init` prompt |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
 access or an API key. Config tests pass explicit paths to `load_config_from()` or
@@ -227,6 +228,13 @@ wheel can be injected as an SGR sequence, for example `\x1b[<65;10;5M` for one
 notch down and `\x1b[<64;10;5M` for one notch up. `Alt+Enter`
 is often indistinguishable from a bare Escape at the terminal level, which is
 why `Ctrl+O` is the documented newline key.
+
+The command palette is easy to check the same way. Type `/`, then letters to
+filter (`/nw` leaves `new`), `Down` to change the highlight, `Tab` to complete,
+and `Enter` to run. `Enter` on a bare `/` completes instead of running. `/help`
+prints the command and key reference; `/new` clears the transcript; `/init`
+starts a build-mode turn with the AGENTS.md prompt. Check the log for
+`ui command /name` to confirm which command ran.
 
 To test the config file, put it at `$XDG_CONFIG_HOME/vale/config.toml` and
 launch with that `XDG_CONFIG_HOME`:
@@ -286,6 +294,7 @@ The API key and Authorization header are never logged. Use
 ├── logging/        diagnostic logger
 ├── turn/           shared turn events, cancellation, steering
 ├── render/         markdown renderer (no bobatea dependency)
+├── commands/       command registry, fuzzy matcher, /init prompt
 ├── bobatea/        gitignored project-local dependency (v install --local)
 ├── docs/           documentation
 ├── v.mod           module metadata

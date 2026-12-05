@@ -28,7 +28,9 @@ terminal UI.
 - **build mode** — all four tools are available. Commands run without an
   approval prompt.
 - **one conversation** — switching modes keeps the transcript and the model
-  history.
+  history; `/new` starts a fresh conversation.
+- **commands** — type `/` to fuzzy-search slash commands: `/new`, `/init`, and
+  `/help`. See [Commands](#commands).
 - **streaming** — assistant text appears as it arrives, and tool calls show up
   as they run instead of waiting for the whole turn.
 - **thinking blocks** — reasoning streams under an animated `Thinking…` header,
@@ -102,16 +104,36 @@ When logging is enabled, the startup transcript shows the active log path. See
 [docs/development.md](docs/development.md#debugging-a-turn) for a debugging
 recipe.
 
+## Commands
+
+Type `/` at the start of the input to open the command palette. Keep typing to
+fuzzy-filter by command name or keyword, use `Up`/`Down` to select, `Tab` to
+complete the highlighted command, and `Enter` to run it. `Esc` closes the
+palette. Pressing `Enter` on a bare `/` completes the selection instead of
+running it.
+
+| Command | Action |
+| --- | --- |
+| `/new` | Clear the model context and the visible transcript. Mode, effort, and config are kept. Idle only. |
+| `/init` | Ask the model to inspect the project and create or update a root `AGENTS.md`. Runs as a build-mode turn even when the header is in plan mode. Idle only. |
+| `/help` | Show the command list, keybindings, and tips. Available during a turn. |
+
+`/init` is a model turn, not a local file write: it uses `read`, `write`, and
+`edit` to inspect the repository and produce an evidence-based `AGENTS.md`, and
+it does not make unrelated source changes. Vale does not load `AGENTS.md` into
+the context on startup.
+
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| `Enter` | send the input; while a turn runs, queue it as steering |
+| `/` | open the fuzzy command palette when typed at the start of the input |
+| `Enter` | send the input or run the highlighted command; while a turn runs, queue normal text as steering |
 | `Ctrl+O` | insert a newline (`Alt+Enter` too, where the terminal reports it) |
-| `Tab` | toggle plan/build mode |
+| `Tab` | toggle plan/build mode; complete the highlighted command while the palette is open |
 | `PgUp` / `PgDn` | scroll the transcript 10 lines |
 | Mouse wheel | scroll the transcript 3 lines |
-| `Esc` | clear the input |
+| `Esc` | clear the input and close the command palette |
 | `Ctrl+C` | clear the input; with an empty input, cancel the running turn |
 | `Ctrl+D` | quit, but only when the input is empty |
 | `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows |
@@ -124,6 +146,7 @@ to select text natively (the exact modifier is terminal-dependent).
 
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit together
+- [docs/commands.md](docs/commands.md) — the slash-command palette and commands
 - [docs/tools.md](docs/tools.md) — the read, write, edit and bash tools
 - [docs/modes.md](docs/modes.md) — plan and build modes
 - [docs/configuration.md](docs/configuration.md) — TOML file and environment variables

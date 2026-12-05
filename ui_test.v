@@ -1005,3 +1005,191 @@ fn test_tool_start_finalizes_the_thought() {
 	assert app.transcript[1].kind == .tool
 	assert app.activity == 'working…'
 }
+
+fn palette_names(app &App) []string {
+	mut out := []string{}
+	for cmd in app.palette_matches() {
+		out << cmd.name
+	}
+	return out
+}
+
+fn selected_command(app &App) string {
+	cmd := app.palette_selected() or { return '' }
+	return cmd.name
+}
+
+fn test_slash_opens_the_command_palette() {
+	mut app := make_app()
+	app.handle_key(typed('/'))
+	assert app.palette_open()
+	assert palette_names(app) == ['new', 'init', 'help']
+	assert selected_command(app) == 'new'
+}
+
+fn test_palette_fuzzy_filters_commands() {
+	mut app := make_app()
+	app.handle_key(typed('/nw'))
+	assert app.palette_open()
+	assert palette_names(app) == ['new']
+	assert selected_command(app) == 'new'
+}
+
+fn test_palette_arrow_keys_move_the_selection() {
+	mut app := make_app()
+	app.handle_key(typed('/'))
+	assert selected_command(app) == 'new'
+	app.handle_key(key('down'))
+	assert selected_command(app) == 'init'
+	app.handle_key(key('down'))
+	assert selected_command(app) == 'help'
+	app.handle_key(key('down'))
+	assert selected_command(app) == 'help'
+	app.handle_key(key('up'))
+	assert selected_command(app) == 'init'
+}
+
+fn test_palette_tab_completes_the_selected_command() {
+	mut app := make_app()
+	app.handle_key(typed('/n'))
+	app.handle_key(key('tab'))
+	assert app.input.string() == '/new'
+	assert app.cursor == 4
+	assert app.mode == .build
+}
+
+fn test_enter_on_bare_slash_completes_instead_of_running() {
+	mut app := make_app()
+	app.handle_key(typed('/'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.input.string() == '/new'
+	assert app.palette_open()
+	assert app.transcript.len == 0
+}
+
+fn test_enter_runs_help_and_clears_the_palette() {
+	mut app := make_app()
+	app.handle_key(typed('/help'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.input.len == 0
+	assert !app.palette_open()
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .info
+	assert app.transcript[0].text.contains('/new')
+	assert app.transcript[0].text.contains('/init')
+	assert app.transcript[0].text.contains('/help')
+}
+
+fn test_enter_on_unknown_command_reports_no_match() {
+	mut app := make_app()
+	app.handle_key(typed('/zzz'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.input.len == 0
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .info
+	assert app.transcript[0].text == 'no matching commands'
+}
+
+fn test_new_clears_transcript_and_agent_history() {
+	mut app := make_app()
+	app.transcript << Line{
+		kind: .user
+		text: 'old turn'
+	}
+	app.transcript << Line{
+		kind: .assistant
+		text: 'old answer'
+	}
+	app.handle_key(typed('/new'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .info
+	assert app.transcript[0].text.contains('context and history cleared')
+	assert app.state.agent.history_len() == 0
+	assert app.input.len == 0
+	assert app.follow
+}
+
+fn test_new_is_refused_while_busy() {
+	mut app := make_app()
+	app.busy = true
+	app.transcript << Line{
+		kind: .user
+		text: 'old turn'
+	}
+	app.handle_key(typed('/new'))
+	app.handle_key(key('enter'))
+	assert app.busy
+	assert app.transcript.len == 2
+	assert app.transcript[1].kind == .info
+	assert app.transcript[1].text.contains('cannot run /new')
+	assert app.input.len == 0
+}
+
+fn test_help_is_allowed_while_busy() {
+	mut app := make_app()
+	app.busy = true
+	app.handle_key(typed('/help'))
+	app.handle_key(key('enter'))
+	assert app.busy
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .info
+	assert app.transcript[0].text.contains('Commands')
+}
+
+fn test_init_is_refused_while_busy() {
+	mut app := make_app()
+	app.busy = true
+	app.handle_key(typed('/init'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.NoCmd
+	assert app.busy
+	assert app.transcript.len == 1
+	assert app.transcript[0].text.contains('cannot run /init')
+}
+
+fn test_init_runs_as_a_build_turn_from_plan_mode() {
+	mut app := make_app()
+	app.mode = .plan
+	app.handle_key(typed('/init'))
+	cmd := app.handle_key(key('enter'))
+	assert cmd is bobatea.BatchCmd
+	assert app.busy
+	assert app.mode == .plan
+	assert app.turn_mode == .build
+	assert app.transcript.len == 2
+	assert app.transcript[0].kind == .user
+	assert app.transcript[0].text == '/init'
+	assert app.transcript[1].kind == .info
+	assert app.transcript[1].text.contains('build mode')
+}
+
+fn test_escape_and_backspace_close_the_palette() {
+	mut app := make_app()
+	app.handle_key(typed('/n'))
+	assert app.palette_open()
+	app.handle_key(key('escape'))
+	assert !app.palette_open()
+
+	app.handle_key(typed('/'))
+	app.handle_key(key('backspace'))
+	assert !app.palette_open()
+}
+
+fn test_newline_closes_the_palette() {
+	mut app := make_app()
+	app.handle_key(typed('/n'))
+	assert app.palette_open()
+	app.handle_key(key('ctrl+o'))
+	assert !app.palette_open()
+}
+
+fn test_mode_tab_still_works_without_the_palette() {
+	mut app := make_app()
+	app.handle_key(key('tab'))
+	assert app.mode == .plan
+}

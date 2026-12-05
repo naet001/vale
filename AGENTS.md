@@ -19,10 +19,10 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
   `make fmt` (or `v fmt -w main.v ui.v logging config turn provider tools agent
-  render`) and `make test`.
+  render commands`) and `make test`.
 - `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
-  ./agent ./render`. The package list is explicit because `v test .` recurses
-  into the gitignored `bobatea/` dependency.
+  ./agent ./render ./commands`. The package list is explicit because `v test .`
+  recurses into the gitignored `bobatea/` dependency.
 - Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
   subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
   duplicate `C.termios` declaration). Keep bobatea-dependent code in `main`.
@@ -37,17 +37,19 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
 ## Architecture and invariants
 
 - `main.v` loads config, creates the shared `Agent`, and starts bobatea.
-  `ui.v` owns the model/transcript/input. Packages: `agent/` the turn loop and
-  mode gating, `provider/` HTTP/SSE and wire types, `tools/` tool
-  implementations/schemas, `config/` XDG TOML + env, `logging/` the diagnostic
-  file logger, `turn/` the shared `TurnEvent`/`CancelToken`/`SteerQueue`
-  primitives, and `render/` the markdown-to-styled-runs renderer.
-- Import direction is one-way: `logging` and `turn` are leaves; `config`
-  imports `logging`; `provider` imports `config`, `logging`, `turn`; `tools`
-  imports `provider`; `agent` imports `config`, `logging`, `turn`, `provider`,
-  `tools`; `render` imports only `x.markdown`; the root `main` package imports
-  `agent`, `config`, `logging`, `turn`, and `render`. Do not introduce a cycle:
-  V has no circular imports.
+  `ui.v` owns the model/transcript/input and the command palette. Packages:
+  `agent/` the turn loop and mode gating, `provider/` HTTP/SSE and wire types,
+  `tools/` tool implementations/schemas, `config/` XDG TOML + env, `logging/`
+  the diagnostic file logger, `turn/` the shared
+  `TurnEvent`/`CancelToken`/`SteerQueue` primitives, `render/` the
+  markdown-to-styled-runs renderer, and `commands/` the slash-command registry,
+  fuzzy matcher, and `/init` prompt.
+- Import direction is one-way: `logging`, `turn`, and `commands` are leaves;
+  `config` imports `logging`; `provider` imports `config`, `logging`, `turn`;
+  `tools` imports `provider`; `agent` imports `config`, `logging`, `turn`,
+  `provider`, `tools`; `render` imports only `x.markdown`; the root `main`
+  package imports `agent`, `commands`, `config`, `logging`, `turn`, and
+  `render`. Do not introduce a cycle: V has no circular imports.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
   execution happen on the background thread. The UI drains the bounded event
@@ -69,6 +71,16 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
 - The two histories are deliberate: `Agent.messages` is structured and resent in
   full each request; `App.transcript` is display-only. `Agent.run_turn` rewrites
   `messages[0]` with the current mode's system prompt on every turn.
+  `Agent.clear_history()` (used by `/new`) clears the model history and steers.
+- Commands are slash-prefixed and live in `commands/`; the UI executes them.
+  Typing `/` at the start of the input opens the palette, `Up`/`Down` and `Tab`
+  belong to the palette while it is open, and `Enter` routes through `submit()`.
+  Keep the registry and fuzzy matcher pure (no imports beyond V builtins) and
+  test them in `commands/commands_test.v`. `/help` is safe while a turn runs;
+  `/new` and `/init` must refuse while busy. `/init` is a model turn in
+  `.build` mode and stores it in `App.turn_mode` so the header can keep showing
+  the user's selected mode. Do not make `/init` write `AGENTS.md` locally, and
+  do not start loading `AGENTS.md` into context without an explicit request.
 - Reasoning is display-only. `delta.reasoning_content` (falling back to
   `delta.reasoning`) becomes `.reasoning_delta` and a transcript block that
   collapses to `Thought for Xs`. It must never enter `provider.ChatMessage` or

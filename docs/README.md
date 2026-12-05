@@ -14,6 +14,7 @@ environment variables. Diagnostics can be written to a file for debugging.
 | Document | What it covers |
 | --- | --- |
 | [architecture.md](architecture.md) | Components, the turn loop, logging, and how the TUI runs a turn |
+| [commands.md](commands.md) | The slash-command palette, `/new`, `/init`, and `/help` |
 | [tools.md](tools.md) | Tool behavior, schemas, limits, and failure handling |
 | [modes.md](modes.md) | Plan/build modes and the read-only guarantee |
 | [configuration.md](configuration.md) | TOML file, environment variables, logging, and provider setup |
@@ -33,5 +34,7 @@ environment variables. Diagnostics can be written to a file for debugging.
 5. `tools/` implements and describes the four tools.
 6. `render/` converts markdown into styled runs for the transcript.
 7. `logging/` writes optional diagnostics to a file without disturbing the TUI.
+8. `commands/` holds the slash-command registry, fuzzy matcher, and `/init`
+   prompt; the UI owns execution.
 
 Read [architecture.md](architecture.md) next.

@@ -2,6 +2,7 @@ module main
 
 import agent
 import bobatea
+import commands
 import config
 import json2
 import logging
@@ -58,6 +59,10 @@ const reasoning_text_limit = 16 * 1024
 const tool_summary_limit = 60
 // Maximum number of wrapped tool-output rows to render before adding a marker.
 const expanded_tool_output_cap = 2000
+// Maximum command-palette rows drawn above the input.
+const palette_max_rows = 8
+// Column where the command summary starts in the palette.
+const palette_label_width = 14
 
 pub enum LineKind {
 	user
@@ -93,8 +98,10 @@ pub mut:
 	transcript []Line
 mut:
 	mode             agent.Mode = .build
+	turn_mode        agent.Mode = .build
 	input            []rune
 	cursor           int
+	palette_index    int
 	busy             bool
 	follow           bool = true
 	scroll_pos       int
@@ -196,6 +203,18 @@ fn (mut app App) cycle_reasoning_effort() {
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	mut key_name := msg.string()
 	key_name = if msg.alt && key_name == 'tab' { 'alt+tab' } else { key_name }
+	// The command palette owns the arrow keys and Tab while it is open so the
+	// user can pick a command without moving the input cursor or switching modes.
+	if key_name == 'up' || key_name == 'down' {
+		if app.palette_open() {
+			app.move_palette(if key_name == 'up' { -1 } else { 1 })
+			return bobatea.no_cmd
+		}
+	}
+	if (key_name == 'tab' || key_name == 'ctrl+i') && app.palette_open() {
+		app.complete_palette()
+		return bobatea.no_cmd
+	}
 	match key_name {
 		'alt+tab' {
 			app.cycle_reasoning_effort()
@@ -251,11 +270,13 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			if app.cursor > 0 {
 				app.input.delete(app.cursor - 1)
 				app.cursor--
+				app.palette_index = 0
 			}
 		}
 		'delete' {
 			if app.cursor < app.input.len {
 				app.input.delete(app.cursor)
+				app.palette_index = 0
 			}
 		}
 		'left' {
@@ -302,11 +323,13 @@ fn (mut app App) insert_runes(runes []rune) {
 	next << app.input[app.cursor..]
 	app.input = next
 	app.cursor += runes.len
+	app.palette_index = 0
 }
 
 fn (mut app App) clear_input() {
 	app.input = []rune{}
 	app.cursor = 0
+	app.palette_index = 0
 }
 
 fn (mut app App) move_cursor_vertical(delta int) {
@@ -323,7 +346,176 @@ fn (mut app App) move_cursor_vertical(delta int) {
 	app.cursor = layout.starts[target] + col
 }
 
+// palette_query returns the text after a leading slash. Multi-line input is
+// ordinary text, not a command query.
+fn (app &App) palette_query() ?string {
+	if app.input.len == 0 || app.input[0] != `/` {
+		return none
+	}
+	for r in app.input {
+		if r == `\n` {
+			return none
+		}
+	}
+	return app.input[1..].string()
+}
+
+fn (app &App) palette_open() bool {
+	_ := app.palette_query() or { return false }
+	return true
+}
+
+fn (app &App) palette_matches() []commands.Command {
+	query := app.palette_query() or { return []commands.Command{} }
+	return commands.filter(query.trim_space())
+}
+
+fn (app &App) palette_selected() ?commands.Command {
+	matches := app.palette_matches()
+	if matches.len == 0 {
+		return none
+	}
+	mut index := app.palette_index
+	if index < 0 {
+		index = 0
+	}
+	if index >= matches.len {
+		index = matches.len - 1
+	}
+	return matches[index]
+}
+
+fn (mut app App) move_palette(delta int) {
+	matches := app.palette_matches()
+	if matches.len == 0 {
+		return
+	}
+	app.palette_index += delta
+	if app.palette_index < 0 {
+		app.palette_index = 0
+	}
+	if app.palette_index >= matches.len {
+		app.palette_index = matches.len - 1
+	}
+}
+
+fn (mut app App) complete_palette() {
+	cmd := app.palette_selected() or { return }
+	app.input = ('/' + cmd.name).runes()
+	app.cursor = app.input.len
+	app.palette_index = 0
+}
+
+fn (mut app App) submit_palette() bobatea.Cmd {
+	query := app.palette_query() or { return bobatea.no_cmd }
+	if query.trim_space() == '' {
+		// A bare "/" completes the highlighted command instead of running it,
+		// so a stray Enter cannot wipe history.
+		app.complete_palette()
+		return bobatea.no_cmd
+	}
+	cmd := app.palette_selected() or {
+		app.command_info('no matching commands')
+		app.clear_input()
+		return bobatea.no_cmd
+	}
+	return app.run_command(cmd)
+}
+
+fn (mut app App) run_command(cmd commands.Command) bobatea.Cmd {
+	app.cfg.logger.info('ui command /${cmd.name}')
+	match cmd.name {
+		'help' {
+			app.show_help()
+		}
+		'new' {
+			if app.busy {
+				app.command_info('cannot run /new while a turn is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			app.clear_context()
+		}
+		'init' {
+			if app.busy {
+				app.command_info('cannot run /init while a turn is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			return app.run_init()
+		}
+		else {
+			app.command_info('unknown command: /${cmd.name}')
+			app.clear_input()
+		}
+	}
+	return bobatea.no_cmd
+}
+
+// run_init dispatches the AGENTS.md-generator prompt as a build turn, even when
+// the UI is in plan mode. The header keeps the user's selected mode; the status
+// line shows the mode the turn actually runs with.
+fn (mut app App) run_init() bobatea.Cmd {
+	if app.state == unsafe { nil } {
+		app.clear_input()
+		return bobatea.no_cmd
+	}
+	cmd := app.start_turn_with(commands.init_prompt(), .build, '/init')
+	if app.mode == .plan {
+		app.command_info('running /init in build mode')
+	}
+	return cmd
+}
+
+fn (mut app App) clear_context() {
+	if app.state != unsafe { nil } {
+		app.state.agent.clear_history()
+	}
+	app.transcript = []Line{}
+	app.stream_line = -1
+	app.streamed_text = ''
+	app.reset_thought()
+	app.turn_tools = 0
+	app.scroll_pos = 0
+	app.follow = true
+	app.hover_tool_idx = -1
+	app.next_tool_id = 0
+	app.spinner = 0
+	app.activity = ''
+	app.clear_input()
+	app.command_info('new conversation — context and history cleared')
+}
+
+fn (mut app App) show_help() {
+	app.clear_input()
+	app.transcript << Line{
+		kind: .info
+		text: 'Commands\n' +
+			'  /new   Start a fresh conversation (clears context and history)\n' +
+			'  /init  Inspect the project and create or update AGENTS.md (build mode)\n' +
+			'  /help  Show this help\n\n' +
+			'Type / to open the command palette. Type to filter, ↑/↓ select, Tab completes, Enter runs, Esc closes.\n\n' +
+			'Tips\n' +
+			'  Tab switches plan/build; Alt+Tab cycles reasoning effort\n' +
+			'  Ctrl+O inserts a newline; Enter sends or steers\n' +
+			'  PgUp/PgDn or the mouse wheel scrolls the transcript\n' +
+			'  Ctrl+C clears the draft or cancels a running turn; Ctrl+D quits'
+	}
+	app.follow = true
+}
+
+fn (mut app App) command_info(text string) {
+	app.transcript << Line{
+		kind: .info
+		text: text
+	}
+	app.follow = true
+}
+
 fn (mut app App) submit() bobatea.Cmd {
+	if app.palette_open() {
+		return app.submit_palette()
+	}
 	text := app.input.string().trim_space()
 	if text == '' {
 		app.cfg.logger.debug('ui submit ignored empty')
@@ -348,17 +540,24 @@ fn (mut app App) submit() bobatea.Cmd {
 }
 
 fn (mut app App) start_turn(text string) bobatea.Cmd {
+	return app.start_turn_with(text, app.mode, text)
+}
+
+// start_turn_with sends text to the model in mode while showing display in the
+// transcript. Commands use a compact display line for their long prompts.
+fn (mut app App) start_turn_with(text string, mode agent.Mode, display string) bobatea.Cmd {
 	if app.state == unsafe { nil } {
 		return bobatea.no_cmd
 	}
-	if text != '' {
+	if display != '' {
 		app.transcript << Line{
 			kind: .user
-			text: text
+			text: display
 		}
 	}
 	app.clear_input()
 	app.busy = true
+	app.turn_mode = mode
 	app.follow = true
 	app.scroll_pos = 0
 	app.spinner = 0
@@ -368,12 +567,11 @@ fn (mut app App) start_turn(text string) bobatea.Cmd {
 	app.reset_thought()
 	app.turn_tools = 0
 	app.last_tick_ms = time.now().unix_milli()
-	app.cfg.logger.info('ui turn dispatch mode=${app.mode} chars=${text.len}')
+	app.cfg.logger.info('ui turn dispatch mode=${mode} chars=${text.len}')
 	if text != '' {
 		app.cfg.logger.debug('ui turn input=${logging.log_preview(text, 200)}')
 	}
 	mut state := app.state
-	mode := app.mode
 	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
 		result := state.agent.run_turn(text, mode)
 		return AgentReplyMsg{
@@ -692,7 +890,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.turn_tools = 0
 	if app.state != unsafe { nil } && msg.result.error == '' && app.state.agent.has_steers() {
 		app.cfg.logger.info('ui follow-up turn for late steer')
-		return app.start_turn('')
+		return app.start_turn_with('', app.turn_mode, '')
 	}
 	return bobatea.no_cmd
 }
@@ -777,6 +975,16 @@ fn (mut app App) scroll_lines(lines int) {
 }
 
 fn (mut app App) handle_mouse(msg bobatea.MouseMsg) bobatea.Cmd {
+	if app.palette_open() {
+		// Keep wheel scrolling, but do not let clicks and hovers fall through to
+		// the transcript hidden under the palette.
+		match msg.action {
+			.scroll_up { app.scroll_lines(-wheel_scroll) }
+			.scroll_down { app.scroll_lines(wheel_scroll) }
+			else {}
+		}
+		return bobatea.no_cmd
+	}
 	match msg.action {
 		.scroll_up { app.scroll_lines(-wheel_scroll) }
 		.scroll_down { app.scroll_lines(wheel_scroll) }
@@ -928,6 +1136,111 @@ fn input_view(layout InputLayout, max_rows int) ([]string, int) {
 	return layout.rows[offset..offset + limit], offset
 }
 
+fn mode_name(mode agent.Mode) string {
+	return if mode == .plan { 'plan' } else { 'build' }
+}
+
+fn pad_right(text string, width int) string {
+	runes := text.runes()
+	if runes.len >= width {
+		return text
+	}
+	return text + ' '.repeat(width - runes.len)
+}
+
+fn clip_to_width(text string, width int) string {
+	if width < 1 {
+		return ''
+	}
+	runes := text.runes()
+	if runes.len <= width {
+		return text
+	}
+	return runes[..width - 1].string() + '…'
+}
+
+// draw_palette paints the command palette over the bottom rows of the
+// transcript, just above the input separator.
+fn (mut app App) draw_palette(mut ctx bobatea.Context, separator_y int, width int) {
+	matches := app.palette_matches()
+	max_rows := separator_y - 2
+	if max_rows < 1 {
+		return
+	}
+	mut rows := if matches.len == 0 {
+		1
+	} else if matches.len > palette_max_rows {
+		palette_max_rows
+	} else {
+		matches.len
+	}
+	if rows > max_rows {
+		rows = max_rows
+	}
+	top := separator_y - rows
+	if top < 2 {
+		return
+	}
+	mut selected := app.palette_index
+	if selected < 0 {
+		selected = 0
+	}
+	if matches.len > 0 && selected >= matches.len {
+		selected = matches.len - 1
+	}
+	mut start := 0
+	if matches.len > rows && selected >= rows {
+		start = selected - rows + 1
+	}
+	body_width := if width - 2 < 1 { 1 } else { width - 2 }
+	for i in 0 .. rows {
+		y := top + i
+		if matches.len == 0 {
+			ctx.set_color(bobatea.Color{
+				r: 210
+				g: 170
+				b: 100
+			})
+			ctx.draw_text(1, y, clip_to_width('no matching commands', body_width))
+			ctx.reset_color()
+			continue
+		}
+		idx := start + i
+		if idx >= matches.len {
+			break
+		}
+		cmd := matches[idx]
+		left := '/${cmd.name}'
+		label := if left.runes().len < palette_label_width {
+			pad_right(left, palette_label_width)
+		} else {
+			left + ' '
+		}
+		text := clip_to_width('${label}${cmd.summary}', body_width)
+		if idx == selected {
+			bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{
+				r: 55
+				g: 62
+				b: 76
+			}, bobatea.Color{
+				r: 245
+				g: 245
+				b: 245
+			}, pad_right(text, body_width))
+			ctx.reset_bg_color()
+			ctx.reset_color()
+		} else {
+			ctx.set_color(bobatea.Color{
+				r: 155
+				g: 155
+				b: 155
+			})
+			ctx.draw_text(1, y, text)
+			ctx.reset_color()
+		}
+	}
+}
+
 pub fn (mut app App) view(mut ctx bobatea.Context) {
 	width := ctx.window_width()
 	height := ctx.window_height()
@@ -1043,6 +1356,10 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		}
 	}
 
+	if app.palette_open() {
+		app.draw_palette(mut ctx, separator_y, width)
+	}
+
 	input_y := separator_y + 1
 	ctx.set_color(bobatea.Color{
 		r: 120
@@ -1060,9 +1377,11 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		g: 110
 		b: 110
 	})
-	status_mode := if app.mode == .plan { 'plan' } else { 'build' }
+	status_mode := mode_name(if app.busy { app.turn_mode } else { app.mode })
 	effort_str := current_reasoning_effort(app.cfg)
-	mut status := if app.busy {
+	mut status := if app.palette_open() {
+		'command · ↑/↓ select · tab complete · enter run · esc close'
+	} else if app.busy {
 		frame := spinner_frames[app.spinner % spinner_frames.len]
 		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel · effort=${effort_str}'
 	} else {

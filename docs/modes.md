@@ -70,6 +70,15 @@ A turn that is already running keeps the mode it started with. If you press
 messages typed during the turn are seen by that same turn, under its original
 mode.
 
+## Commands and modes
+
+`/new` clears both histories but keeps the current mode, reasoning effort, and
+configuration. The next turn uses the mode shown in the header.
+
+`/init` needs `write`, so it always runs its turn in build mode. From plan mode,
+the header stays `[PLAN]` while the status line shows `build`; the transcript
+also prints `running /init in build mode`. See [commands.md](commands.md).
+
 ## Prompt text
 
 The prompts live in `system_prompt(mode)` in `agent/agent.v`. Both ask the model to

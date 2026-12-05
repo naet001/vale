@@ -56,6 +56,19 @@ pub fn (mut a Agent) clear_steers() {
 	a.steers.clear()
 }
 
+// clear_history drops the model-facing conversation so the next turn starts
+// from an empty context. The UI calls it only while no turn is running.
+pub fn (mut a Agent) clear_history() {
+	a.messages.clear()
+	a.steers.clear()
+	a.cancel.reset()
+	a.cfg.logger.info('agent history cleared')
+}
+
+pub fn (a &Agent) history_len() int {
+	return a.messages.len
+}
+
 pub fn (mut a Agent) cancel_turn() {
 	a.cancel.cancel()
 }

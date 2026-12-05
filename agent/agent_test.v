@@ -365,3 +365,24 @@ fn test_agent_has_and_clears_steers() {
 	a.clear_steers()
 	assert !a.has_steers()
 }
+
+fn test_clear_history_drops_messages_and_steers() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('hello back')]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 1
+	}, fake)
+	_ := a.run_turn('hi', .build)
+	assert a.messages.len > 0
+	a.add_steer('late')
+	assert a.has_steers()
+
+	a.clear_history()
+	assert a.history_len() == 0
+	assert a.messages.len == 0
+	assert !a.has_steers()
+	assert !a.is_cancelled()
+}

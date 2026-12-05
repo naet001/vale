@@ -20,6 +20,7 @@ model asks.
 | `logging/` | Thread-safe file logger, levels, path resolution, safe previews |
 | `turn/` | Shared turn primitives: `TurnEvent`, `CancelToken`, `SteerQueue` |
 | `render/` | Markdown-to-styled-runs renderer, independent of bobatea |
+| `commands/` | Slash-command registry, fuzzy matcher, and `/init` prompt |
 | `*_test.v` | Unit tests, colocated with the package they cover |
 
 ## Startup
@@ -104,6 +105,33 @@ the `cancelled` result, which the UI renders as `turn cancelled`.
 They intentionally differ: the model needs structured tool calls, while the
 transcript only needs readable text.
 
+`/new` calls `Agent.clear_history()` and clears `App.transcript`. The other
+command, `/init`, starts a normal turn with a long fixed prompt; it does not
+write files itself.
+
+## Commands
+
+The command registry lives in the leaf `commands/` package: `Command` metadata,
+`fuzzy_score()`, `filter()`, and `init_prompt()`. The UI owns all command state
+and execution.
+
+- Typing `/` as the first input character opens the palette. The query is the
+  text after the slash and is fuzzy-filtered across names and keywords.
+- While the palette is open, `Up`/`Down` move the highlight, `Tab` completes the
+  selected command, and `Enter` runs it through `submit()`. A bare `/` plus
+  `Enter` completes instead of running so history cannot be cleared by accident.
+- The palette is drawn as an overlay over the last transcript rows, just above
+  the input separator. While it is open, transcript clicks and hovers are
+  suppressed; wheel scrolling still works.
+- `/help` only appends transcript info and is allowed while a turn runs.
+  `/new` and `/init` are refused while busy.
+- `/init` dispatches a turn with `App.turn_mode = .build` even from plan mode,
+  while `App.mode` (the header) stays unchanged. The status line shows
+  `turn_mode` while busy. The transcript shows a compact `/init` line and the
+  model receives the full prompt.
+
+See [commands.md](commands.md) for the user-facing behavior.
+
 ## Rendering
 
 `App.view` draws:
@@ -113,6 +141,7 @@ transcript only needs readable text.
 - a wrapped transcript window that follows the bottom unless scrolled,
 - an input box that wraps, grows to 8 rows on tall terminals, and scrolls
   internally after that,
+- a fuzzy command palette overlay while the input starts with `/`,
 - a status line with a spinner and the current activity while a turn runs, or
   the key help when idle.
 
