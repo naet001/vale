@@ -218,3 +218,126 @@ fn test_all_tool_defs_lists_four_tools() {
 	}
 	assert names == ['read', 'write', 'edit', 'bash']
 }
+
+fn test_plan_tool_defs_offers_read_and_bash() {
+	defs := plan_tool_defs()
+	assert defs.len == 2
+	assert defs[0].function.name == 'read'
+	assert defs[1].function.name == 'bash'
+}
+
+fn plan_tokens(command string) []string {
+	return tokenize_plan_command(command) or { panic(err) }
+}
+
+fn plan_token_error(command string) string {
+	tokenize_plan_command(command) or { return err.msg() }
+	return ''
+}
+
+fn plan_problem(argv []string) string {
+	problem := plan_command_error(argv) or { return '' }
+	return problem
+}
+
+fn test_tokenize_plan_command_handles_quotes_and_escapes() {
+	assert plan_tokens('grep "a b" \'c d\' plain') == ['grep', 'a b', 'c d', 'plain']
+	assert plan_tokens('rg "a;b"') == ['rg', 'a;b']
+	assert plan_tokens('grep a\\|b') == ['grep', 'a|b']
+}
+
+fn test_tokenize_plan_command_rejects_unquoted_operators() {
+	assert plan_token_error('ls | head').contains('shell operators')
+	assert plan_token_error('echo hi > out').contains('shell operators')
+	assert plan_token_error('ls; rm x').contains('shell operators')
+	assert plan_token_error('a && b').contains('shell operators')
+	assert plan_token_error('"unterminated').contains('unterminated')
+	assert plan_token_error('   ').contains('command is required')
+}
+
+fn test_plan_allowlist_accepts_read_only_commands() {
+	assert plan_problem(['ls', '-la']) == ''
+	assert plan_problem(['git', 'status']) == ''
+	assert plan_problem(['git', 'log', '--oneline']) == ''
+	assert plan_problem(['git', 'branch', '--list']) == ''
+	assert plan_problem(['find', '.', '-name', '*.v']) == ''
+	assert plan_problem(['rg', '--no-config', 'plan']) == ''
+}
+
+fn test_plan_allowlist_rejects_destructive_commands() {
+	assert plan_problem(['rm', '-rf', 'x']).contains('not allowed')
+	assert plan_problem(['bash', '-c', 'x']).contains('not allowed')
+	assert plan_problem(['/bin/ls']).contains('bare name')
+	assert plan_problem(['find', '.', '-delete']).contains('find option')
+	assert plan_problem(['find', '.', '-exec', 'rm', '{}', ';']).contains('find option')
+	assert plan_problem(['git', 'checkout', 'main']).contains('not allowed')
+	assert plan_problem(['git', 'branch', 'new-branch']).contains('not allowed')
+	assert plan_problem(['git', 'remote', 'show', 'origin']).contains('not allowed')
+	assert plan_problem(['git', 'diff', '--output=out']).contains('git option')
+	assert plan_problem(['git', 'diff', '--ext-diff']).contains('git option')
+	assert plan_problem(['git', 'grep', '-O', 'less', 'x']).contains('git option')
+	assert plan_problem(['xxd', 'in', 'out']).contains('not allowed')
+	assert plan_problem(['ps', 'e']).contains('not allowed')
+	assert plan_problem(['sort', '-o', 'out', 'in']).contains('sort option')
+	assert plan_problem(['tree', '-o', 'out']).contains('tree option')
+	assert plan_problem(['rg', '--pre', 'rm', 'x']).contains('rg option')
+	assert plan_problem(['fd', '-x', 'rm']).contains('fd option')
+	assert plan_problem(['date', '-s', '2020-01-01']).contains('date option')
+}
+
+fn test_plan_adjust_argv_hardens_git_and_rg() {
+	git := plan_adjust_argv(['git', 'status'])
+	assert git[0] == 'env'
+	assert 'GIT_OPTIONAL_LOCKS=0' in git
+	assert '--no-pager' in git
+	blame := plan_adjust_argv(['git', 'blame', 'file.v'])
+	assert '--no-textconv' in blame
+	rg := plan_adjust_argv(['rg', 'foo'])
+	assert rg == ['rg', '--no-config', 'foo']
+}
+
+fn test_tool_bash_plan_runs_allowed_command_without_shell() {
+	result := tool_bash_plan('echo plan-safe')
+	assert result.name == 'bash'
+	assert result.content.trim_space() == 'plan-safe'
+}
+
+fn test_tool_bash_plan_refuses_shell_redirection() {
+	dir := temp_test_dir('plan-bash-redirect')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	out := os.join_path(dir, 'out.txt')
+	result := tool_bash_plan('echo hi > ${out}')
+	assert result.content.starts_with('error:')
+	assert result.content.contains('shell operators')
+	assert !os.exists(out)
+}
+
+fn test_tool_bash_plan_refuses_unsafe_command() {
+	result := tool_bash_plan('rm -rf /tmp/vale-plan-should-not-exist')
+	assert result.content.starts_with('error:')
+	assert result.content.contains('not allowed')
+}
+
+fn test_execute_plan_tool_gates_tools() {
+	blocked := execute_plan_tool(provider.ToolCall{
+		id:       'call_plan_write'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'write'
+			arguments: '{"path":"x","content":"y"}'
+		}
+	})
+	assert blocked.content.contains('not available in plan mode')
+
+	allowed := execute_plan_tool(provider.ToolCall{
+		id:       'call_plan_bash'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'bash'
+			arguments: '{"command":"echo plan-dispatch"}'
+		}
+	})
+	assert allowed.content.trim_space() == 'plan-dispatch'
+}

@@ -86,9 +86,17 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   collapses to `Thought for Xs`. It must never enter `provider.ChatMessage` or
   `Agent.messages`, be replayed to the provider, or be logged; logs may record a
   character count only.
-- Plan mode is enforced twice: `tool_defs_for(.plan)` sends only `read`, and
-  `run_turn` rejects any non-`read` call the model returns anyway. Keep both
-  layers.
+- Plan mode is enforced twice: `tool_defs_for(.plan)` sends `read` and `bash`,
+  and `run_turn` routes every plan call through `tools.execute_plan_tool`, which
+  rejects any other tool and runs `bash` through the no-shell, read-only
+  allowlist in `tools/tools.v`. Keep both layers.
+- Plan-mode `bash` never uses a shell: it tokenizes to argv and calls `os.exec`.
+  Unquoted shell operators are rejected. Adding a command to `plan_bash_allow`
+  also requires guarding any write or exec flag/subcommand; `find`, `git`, `rg`,
+  `fd`, `sort`, `tree`, and `date` already have guards. `write`, `edit`, `sed`,
+  `awk`, `perl`, `xargs`, `tee`, `env`, and `printenv` stay out.
+- Plan-mode `git` runs with `GIT_OPTIONAL_LOCKS=0` and `--no-pager`, and `rg`
+  with `--no-config`, so neither refreshes the index nor reads user config.
 - To add a tool: implement `tool_<name>` and `<name>_tool_def` in
   `tools/tools.v`, register it in `all_tool_defs` and `execute_tool`, decide
   mode access in `agent/agent.v`, add tests, and update `docs/tools.md` +

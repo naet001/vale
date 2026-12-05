@@ -75,6 +75,12 @@ pub enum LineKind {
 	info
 }
 
+pub enum ToolStatus {
+	running
+	success
+	failure
+}
+
 pub struct Line {
 pub mut:
 	kind         LineKind
@@ -82,8 +88,9 @@ pub mut:
 	markdown     bool
 	md_width     int
 	md_lines     []render.MdLine
-	tool_call_id int  // 0 = not a tool header/output; >0 pairs header+output
-	expanded     bool // only meaningful on .tool header lines
+	tool_call_id int        // 0 = not a tool header/output; >0 pairs header+output
+	tool_status  ToolStatus // only meaningful on .tool header lines
+	expanded     bool       // only meaningful on .tool header lines
 }
 
 pub struct AgentState {
@@ -658,12 +665,21 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 				kind:         .tool
 				text:         format_tool_call(event.tool, event.args)
 				tool_call_id: app.next_tool_id
+				tool_status:  .running
 				expanded:     false
 			}
 			app.turn_tools++
 		}
 		.tool_result {
 			text := if event.result == '' { '(no output)' } else { event.result }
+			for i in 0 .. app.transcript.len {
+				mut line := app.transcript[i]
+				if line.kind == .tool && line.tool_call_id == app.next_tool_id {
+					line.tool_status = if event.failed { .failure } else { .success }
+					app.transcript[i] = line
+					break
+				}
+			}
 			app.transcript << Line{
 				kind:         .tool_output
 				text:         text
@@ -834,6 +850,14 @@ fn format_tool_call(tool string, args string) string {
 	return '${label} (${summary})'
 }
 
+fn tool_status_icon(status ToolStatus) string {
+	return match status {
+		.running { '□' }
+		.success { '✓' }
+		.failure { '✗' }
+	}
+}
+
 fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.drain_events()
 	app.finalize_thought()
@@ -866,6 +890,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 					kind:         .tool
 					text:         format_tool_call(step.tool, step.args)
 					tool_call_id: app.next_tool_id
+					tool_status:  if step.failed { .failure } else { .success }
 					expanded:     false
 				}
 				app.transcript << Line{
@@ -1506,7 +1531,7 @@ fn (mut app App) render_lines(width int) []RenderLine {
 					}
 				}
 				.reasoning { '│ ' }
-				.tool { '⚙ ' }
+				.tool { '${tool_status_icon(line.tool_status)} ' }
 				.tool_output { '  ' }
 				.error { '! ' }
 				.info { '· ' }

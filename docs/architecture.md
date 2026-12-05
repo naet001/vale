@@ -152,9 +152,11 @@ wheel moves three; both share `scroll_lines`. The cursor is positioned after all
 other drawing because bobatea flushes it without converting grid coordinates.
 
 Streaming text is appended to one assistant line until `text_end`; tool calls
-start a new line. Tool headers render as a capitalized label with the primary
-argument in parentheses — `Read (main.v)`, `Write (out.txt)`,
-`Bash (git status)` — with the summary capped at 60 runes. **Tool output is
+start a new line. Tool headers render a status icon followed by a capitalized
+label and the primary argument in parentheses — `□ Read (main.v)` while running,
+`✓ Read (main.v)` on success, or `✗ Bash (false)` on failure — with the summary
+capped at 60 runes. A tool result is considered failed when it starts with
+`error:` or `exit code `, including nonzero bash exits. **Tool output is
 collapsed by default.** Hovering a tool header highlights it; clicking the
 header toggles expansion, showing the complete wrapped output for that call
 (capped at 2000 wrapped output rows, with an overflow marker). The output

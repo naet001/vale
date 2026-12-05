@@ -208,7 +208,8 @@ fn test_reply_appends_steps_and_text() {
 				agent.TurnStep{
 					tool:   'read'
 					args:   '{"path":"main.v"}'
-					result: 'module main'
+					result: 'error: read failed'
+					failed: true
 				},
 			]
 			text:  'done'
@@ -217,6 +218,8 @@ fn test_reply_appends_steps_and_text() {
 	assert app.busy == false
 	assert app.transcript.len == 3
 	assert app.transcript[0].kind == .tool
+	assert app.transcript[0].tool_status == .failure
+	assert app.render_lines(80)[0].text == '✗ Read (main.v)'
 	assert app.transcript[1].kind == .tool_output
 	assert app.transcript[2].kind == .assistant
 }
@@ -304,15 +307,20 @@ fn test_tool_events_are_rendered() {
 		tool: 'read'
 		args: '{"path":"main.v"}'
 	})
+	assert app.transcript[0].tool_status == .running
+	assert app.render_lines(80)[0].text == '□ Read (main.v)'
 	app.handle_turn_event(turn.TurnEvent{
 		kind:   .tool_result
 		tool:   'read'
 		result: 'module main'
 	})
+
 	assert app.transcript.len == 2
 	assert app.transcript[0].kind == .tool
 	assert app.transcript[0].text == 'Read (main.v)'
 	assert app.transcript[0].tool_call_id == 1
+	assert app.transcript[0].tool_status == .success
+	assert app.render_lines(80)[0].text == '✓ Read (main.v)'
 	assert app.transcript[0].expanded == false
 	assert app.transcript[1].kind == .tool_output
 	assert app.transcript[1].text == 'module main'
@@ -322,7 +330,24 @@ fn test_tool_events_are_rendered() {
 	lines := app.render_lines(80)
 	assert lines.len == 1
 	assert lines[0].kind == .tool
-	assert lines[0].text == '⚙ Read (main.v)'
+	assert lines[0].text == '✓ Read (main.v)'
+}
+
+fn test_failed_tool_event_marks_header_and_renders_cross() {
+	mut app := App{ busy: true }
+	app.handle_turn_event(turn.TurnEvent{
+		kind: .tool_start
+		tool: 'bash'
+		args: '{"command":"false"}'
+	})
+	app.handle_turn_event(turn.TurnEvent{
+		kind:   .tool_result
+		tool:   'bash'
+		result: 'exit code 1\n'
+		failed: true
+	})
+	assert app.transcript[0].tool_status == .failure
+	assert app.render_lines(80)[0].text == '✗ Bash (false)'
 }
 
 fn test_format_tool_call_uses_primary_argument() {
@@ -406,7 +431,7 @@ fn test_tool_output_collapsed_by_default() {
 	// Legacy tool lines without IDs remain collapsed as well.
 	assert lines.len == 1
 	assert lines[0].kind == .tool
-	assert lines[0].text == '⚙ Read (main.v)'
+	assert lines[0].text == '□ Read (main.v)'
 }
 
 fn test_tool_output_expands_on_click() {
@@ -418,6 +443,7 @@ fn test_tool_output_expands_on_click() {
 		kind:         .tool
 		text:         'Read (main.v)'
 		tool_call_id: 1
+		tool_status:  .success
 		expanded:     false
 	}
 	app.transcript << Line{
@@ -438,7 +464,7 @@ fn test_tool_output_expands_on_click() {
 	lines := app.render_lines(80)
 	assert lines.len == 4 // header + 3 output lines
 	assert lines[0].kind == .tool
-	assert lines[0].text == '⚙ Read (main.v)'
+	assert lines[0].text == '✓ Read (main.v)'
 	assert lines[1].kind == .tool_output
 	assert lines[1].text == '  line 1'
 	assert lines[2].kind == .tool_output
@@ -454,8 +480,9 @@ fn test_tool_output_collapse_on_second_click() {
 	}
 	app.transcript << Line{
 		kind:         .tool
-		text:         '⚙ Read (main.v)'
+		text:         'Read (main.v)'
 		tool_call_id: 1
+		tool_status:  .success
 		expanded:     true
 	}
 	app.transcript << Line{
@@ -508,13 +535,13 @@ fn test_hover_highlights_tool_header() {
 	}
 	app.transcript << Line{
 		kind:         .tool
-		text:         '⚙ Read (main.v)'
+		text:         'Read (main.v)'
 		tool_call_id: 1
 		expanded:     false
 	}
 	app.transcript << Line{
 		kind:         .tool
-		text:         '⚙ Write (out.txt)'
+		text:         'Write (out.txt)'
 		tool_call_id: 2
 		expanded:     false
 	}
@@ -543,7 +570,7 @@ fn test_hover_clears_when_moving_away() {
 	}
 	app.transcript << Line{
 		kind:         .tool
-		text:         '⚙ Read (main.v)'
+		text:         'Read (main.v)'
 		tool_call_id: 1
 		expanded:     false
 	}

@@ -143,6 +143,34 @@ fn test_agent_executes_tool_calls_and_continues() {
 	assert a.messages.len == 5
 }
 
+fn test_agent_reports_failed_tool_results() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [
+			tool_reply('call_failed', 'bash', '{"command":"exit 3"}'),
+			text_reply('command failed as expected'),
+		]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 2
+	}, fake)
+
+	result := a.run_turn('run a failing command', .build)
+	assert result.error == ''
+	assert result.steps.len == 1
+	assert result.steps[0].result.starts_with('exit code ')
+	mut result_event := turn.TurnEvent{}
+	for {
+		event := a.try_event() or { break }
+		if event.kind == .tool_result {
+			result_event = event
+		}
+	}
+	assert result_event.failed
+	assert result_event.result.starts_with('exit code ')
+}
+
 fn test_agent_stops_after_max_steps() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{
@@ -162,7 +190,7 @@ fn test_agent_stops_after_max_steps() {
 	assert state.calls == 2
 }
 
-fn test_plan_mode_offers_only_read() {
+fn test_plan_mode_offers_read_and_bash() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{
 		state:   state
@@ -174,7 +202,52 @@ fn test_plan_mode_offers_only_read() {
 
 	_ := a.run_turn('plan it', .plan)
 	assert state.tools.len == 1
-	assert state.tools[0] == ['read']
+	assert state.tools[0] == ['read', 'bash']
+}
+
+fn test_plan_mode_executes_read_only_bash() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [
+			tool_reply('call_plan_bash', 'bash', '{"command":"echo plan-safe"}'),
+			text_reply('done'),
+		]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 3
+	}, fake)
+
+	result := a.run_turn('inspect it', .plan)
+	assert result.error == ''
+	assert result.steps.len == 1
+	assert result.steps[0].result.trim_space() == 'plan-safe'
+}
+
+fn test_plan_mode_refuses_unsafe_bash() {
+	dir := agent_temp_dir('plan-bash-gate')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	sentinel := os.join_path(dir, 'keep.txt')
+	os.write_file(sentinel, 'still here') or { panic(err) }
+
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [
+			tool_reply('call_plan_rm', 'bash', '{"command":"rm -rf ${dir}"}'),
+			text_reply('I could not run that in plan mode'),
+		]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 3
+	}, fake)
+
+	result := a.run_turn('clean up', .plan)
+	assert result.steps.len == 1
+	assert result.steps[0].result.contains('not allowed')
+	assert os.exists(sentinel)
 }
 
 fn test_build_mode_offers_all_tools() {

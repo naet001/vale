@@ -88,8 +88,37 @@ Behavior:
   timeout. This keeps vale portable at the cost of a weaker guarantee.
 - Large output is truncated at the output cap.
 - There is no approval prompt in build mode. The command runs immediately.
-- This tool is not offered in plan mode, and plan mode refuses it even if the
-  model requests it.
+
+### Plan mode
+
+The same `bash` tool is offered, but plan mode uses a different executor:
+
+- No shell. The command string is split into arguments and executed directly
+  with `os.exec`, so there is no injection surface. Pipes, redirects,
+  separators, globs, and variable expansion are unavailable; unquoted `|`, `&`,
+  `;`, `<`, and `>` are rejected.
+- Only an allowlisted set of read-only commands runs: `ls`, `cat`, `head`,
+  `tail`, `wc`, `pwd`, `stat`, `file`, `tree`, `du`, `df`, `find`, `grep`, `rg`,
+  `fd`, `git`, `jq`, `sort`, `cut`, `tr`, `column`, `nl`, `basename`, `dirname`,
+  `realpath`, `readlink`, `which`, `diff`, `cmp`, checksum tools, `strings`,
+  `tac`, `rev`, `fold`, `paste`, `join`, `comm`, `pgrep`, `uname`, `whoami`,
+  `id`, `groups`, `echo`, `printf`, and `date`.
+- Per-command guards block argument-level writes and execution. For example,
+  `find -delete`/`-exec`, `git checkout`, `git branch <name>`, `git diff
+  --output`, `git diff --ext-diff`, `git grep -O`, `sort -o`, `tree -o`,
+  `date -s`, `rg --pre`, and `fd --exec` are refused.
+- `git` runs with `GIT_OPTIONAL_LOCKS=0`, `--no-pager`, and
+  `--no-ext-diff --no-textconv` (`--no-textconv` only for `blame`) so it cannot
+  refresh the index, start a pager, or invoke a configured external diff driver.
+  `git remote` is limited to listing URLs or resolving a configured URL;
+  `git remote show` is blocked because it may contact a remote. `rg` always
+  gets `--no-config`.
+- Unsafe commands return `error: ...` and never run. There are no pipes, so the
+  model calls the tool again or uses `read` for the next step.
+
+The allowlist is a guardrail, not a sandbox. It blocks destructive commands and
+shell injection, but a repository can still influence a tool through its own
+configuration.
 
 ## Dispatch
 
@@ -111,6 +140,10 @@ function name, and returns a `ToolResult`. Invalid JSON or an unknown tool name
 becomes an error result rather than a crash. The result is appended to the
 conversation with the call's `id` so the next request is well-formed.
 
+Plan mode uses `execute_plan_tool` instead. It rejects every name except `read`
+and `bash`, and routes `bash` through the no-shell allowlist described above.
+Build-mode `bash` continues to use `sh -c`.
+
 ## Schemas
 
 The schemas sent to the provider live next to the implementations:
@@ -121,6 +154,7 @@ The schemas sent to the provider live next to the implementations:
 - `bash_tool_def()`
 - `all_tool_defs()`
 
-`tool_defs_for(mode)` selects which set is sent: `read` in plan mode, all four
-in build mode. Keeping the schemas beside the code means adding a tool requires
+`tool_defs_for(mode)` selects which set is sent: `tools.plan_tool_defs()` returns
+`read` and `bash` in plan mode, and `tools.all_tool_defs()` returns all four in
+build mode. Keeping the schemas beside the code means adding a tool requires
 changing one file (plus its tests).

@@ -7,6 +7,61 @@ import provider
 const tool_output_limit = 64 * 1024
 const default_bash_timeout = 30
 
+// Read-only commands that plan mode may run. The list is deliberately small and
+// audited: every entry is executed directly through os.exec, never through a
+// shell. Commands with argument-level write or exec paths are handled by
+// plan_command_error below.
+const plan_bash_allow = [
+	'ls',
+	'cat',
+	'head',
+	'tail',
+	'wc',
+	'pwd',
+	'stat',
+	'file',
+	'tree',
+	'du',
+	'df',
+	'find',
+	'grep',
+	'rg',
+	'fd',
+	'git',
+	'jq',
+	'sort',
+	'cut',
+	'tr',
+	'column',
+	'nl',
+	'basename',
+	'dirname',
+	'realpath',
+	'readlink',
+	'which',
+	'diff',
+	'cmp',
+	'md5sum',
+	'sha1sum',
+	'sha256sum',
+	'base64',
+	'strings',
+	'tac',
+	'rev',
+	'fold',
+	'paste',
+	'join',
+	'comm',
+	'pgrep',
+	'uname',
+	'whoami',
+	'id',
+	'groups',
+	'echo',
+	'printf',
+	'date',
+]
+
 pub struct ToolResult {
 pub:
 	name    string
@@ -163,6 +218,347 @@ fn tool_bash(command string) ToolResult {
 	return tool_bash_with_timeout(command, default_bash_timeout)
 }
 
+fn plan_escapable(c u8) bool {
+	return c == ` ` || c == `\t` || c == `\r` || c == `\n` || c == `'` || c == `"`
+		|| c == `\\` || c == `|` || c == `&` || c == `;` || c == `<` || c == `>`
+}
+
+// tokenize_plan_command splits a command into argv with quote-aware grouping.
+// No shell expansion is performed, and unquoted shell operators are rejected so
+// the model gets a clear error instead of a confusing argument.
+fn tokenize_plan_command(command string) ![]string {
+	mut tokens := []string{}
+	mut token := ''
+	mut in_token := false
+	mut quote := u8(0)
+	mut i := 0
+	for i < command.len {
+		c := command[i]
+		if quote == `'` {
+			if c == `'` {
+				quote = 0
+			} else {
+				token += command[i..i + 1]
+			}
+			i++
+			continue
+		}
+		if quote == `"` {
+			if c == `"` {
+				quote = 0
+			} else if c == `\\` && i + 1 < command.len {
+				next := command[i + 1]
+				if next == `"` || next == `\\` {
+					token += command[i + 1..i + 2]
+					i++
+				} else {
+					token += command[i..i + 1]
+				}
+			} else {
+				token += command[i..i + 1]
+			}
+			i++
+			continue
+		}
+		if c == `'` || c == `"` {
+			quote = c
+			in_token = true
+			i++
+			continue
+		}
+		if c == `\\` && i + 1 < command.len && plan_escapable(command[i + 1]) {
+			token += command[i + 1..i + 2]
+			in_token = true
+			i += 2
+			continue
+		}
+		if c == ` ` || c == `\t` || c == `\r` || c == `\n` {
+			if in_token {
+				tokens << token
+				token = ''
+				in_token = false
+			}
+			i++
+			continue
+		}
+		if c == `|` || c == `&` || c == `;` || c == `<` || c == `>` {
+			return error('shell operators are not supported in plan mode; run one command without pipes, redirects, or separators')
+		}
+		token += command[i..i + 1]
+		in_token = true
+		i++
+	}
+	if quote != 0 {
+		return error('unterminated quote in command')
+	}
+	if in_token {
+		tokens << token
+	}
+	if tokens.len == 0 {
+		return error('command is required')
+	}
+	return tokens
+}
+
+fn git_branch_error(args []string) ?string {
+	mut list_mode := false
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '-l' || arg == '--list' {
+			list_mode = true
+			i++
+			continue
+		}
+		if arg in ['-a', '--all', '-r', '--remotes', '-v', '-vv', '--verbose', '--show-current',
+			'--column', '--no-column', '--omit-empty'] {
+			i++
+			continue
+		}
+		if arg.starts_with('--sort=') || arg.starts_with('--format=') || arg.starts_with('--contains')
+			|| arg.starts_with('--no-contains') || arg.starts_with('--merged')
+			|| arg.starts_with('--no-merged') || arg.starts_with('--points-at') {
+			i++
+			continue
+		}
+		if list_mode && !arg.starts_with('-') {
+			i++
+			continue
+		}
+		return 'git branch argument `${arg}` is not allowed in plan mode'
+	}
+	return none
+}
+
+fn git_tag_error(args []string) ?string {
+	mut list_mode := false
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '-l' || arg == '--list' {
+			list_mode = true
+			i++
+			continue
+		}
+		if arg == '-n' || (arg.starts_with('-n') && arg.len > 2)
+			|| arg in ['--column', '--no-column', '--omit-empty']
+			|| arg.starts_with('--sort=') || arg.starts_with('--format=')
+			|| arg.starts_with('--contains') || arg.starts_with('--no-contains')
+			|| arg.starts_with('--merged') || arg.starts_with('--no-merged')
+			|| arg.starts_with('--points-at') {
+			i++
+			continue
+		}
+		if list_mode && !arg.starts_with('-') {
+			i++
+			continue
+		}
+		return 'git tag argument `${arg}` is not allowed in plan mode'
+	}
+	return none
+}
+
+fn git_remote_error(args []string) ?string {
+	if args.len == 0 {
+		return none
+	}
+	if args.len == 1 && (args[0] == '-v' || args[0] == '--verbose') {
+		return none
+	}
+	if args.len == 2 && args[0] == 'get-url' && !args[1].starts_with('-') {
+		return none
+	}
+	return 'git remote arguments are not allowed in plan mode'
+}
+
+fn git_plan_error(args []string) ?string {
+	if args.len == 0 {
+		return 'git needs a read-only subcommand in plan mode'
+	}
+	for arg in args {
+		if arg == '--output' || arg.starts_with('--output=') || arg.starts_with('--ext-diff')
+			|| arg.starts_with('--textconv') {
+			return 'git option `${arg}` is not allowed in plan mode'
+		}
+	}
+	sub := args[0]
+	rest := args[1..]
+	if sub == 'grep' {
+		for arg in rest {
+			if arg == '-O' || (arg.starts_with('-O') && arg.len > 2) || arg == '--open-files-in-pager'
+				|| arg.starts_with('--open-files-in-pager=') {
+				return 'git option `${arg}` is not allowed in plan mode'
+			}
+		}
+	}
+	if sub in ['status', 'log', 'diff', 'show', 'blame', 'grep', 'rev-parse', 'ls-files', 'describe',
+		'shortlog'] {
+		return none
+	}
+	if sub == 'branch' {
+		return git_branch_error(rest)
+	}
+	if sub == 'tag' {
+		return git_tag_error(rest)
+	}
+	if sub == 'remote' {
+		return git_remote_error(rest)
+	}
+	if sub == 'stash' {
+		if rest.len > 0 && rest[0] == 'list' {
+			return none
+		}
+		return 'git stash without `list` is not allowed in plan mode'
+	}
+	return 'git subcommand `${sub}` is not allowed in plan mode'
+}
+
+fn plan_command_error(argv []string) ?string {
+	if argv.len == 0 {
+		return 'command is required'
+	}
+	cmd := argv[0]
+	if cmd.contains('/') {
+		return 'command `${cmd}` must be a bare name resolved through PATH'
+	}
+	if cmd !in plan_bash_allow {
+		return 'command `${cmd}` is not allowed in plan mode'
+	}
+	args := argv[1..]
+	match cmd {
+		'find' {
+			for arg in args {
+				if arg == '-exec' || arg == '-execdir' || arg == '-ok' || arg == '-okdir'
+					|| arg == '-delete' || arg == '-fls' || arg == '-fprint'
+					|| arg == '-fprint0' || arg == '-fprintf' {
+					return 'find option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		'git' {
+			if problem := git_plan_error(args) {
+				return problem
+			}
+		}
+		'rg' {
+			for arg in args {
+				if arg == '--pre' || arg.starts_with('--pre=') || arg == '--pre-glob'
+					|| arg.starts_with('--pre-glob=') {
+					return 'rg option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		'fd' {
+			for arg in args {
+				if arg == '-x' || arg == '-X' || arg == '--exec' || arg.starts_with('--exec=')
+					|| arg == '--exec-batch' || arg.starts_with('--exec-batch=') {
+					return 'fd option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		'sort' {
+			for arg in args {
+				if arg == '-o' || (arg.starts_with('-o') && arg.len > 2) || arg == '--output'
+					|| arg.starts_with('--output=') {
+					return 'sort option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		'tree' {
+			for arg in args {
+				if arg == '-o' || (arg.starts_with('-o') && arg.len > 2) || arg == '--output'
+					|| arg.starts_with('--output=') {
+					return 'tree option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		'date' {
+			for arg in args {
+				if arg == '-s' || arg.starts_with('--set') {
+					return 'date option `${arg}` is not allowed in plan mode'
+				}
+			}
+		}
+		else {}
+	}
+	return none
+}
+
+// plan_adjust_argv hardens argv for the few commands that read config or write
+// optional lock/index data. It never changes which command runs.
+fn plan_adjust_argv(argv []string) []string {
+	mut run := argv.clone()
+	if run[0] == 'rg' {
+		run.insert(1, '--no-config')
+	}
+	if run[0] == 'git' {
+		mut git_args := ['git', '--no-pager']
+		for arg in run[1..] {
+			git_args << arg
+		}
+		if run.len > 1 {
+			sub := run[1]
+			if sub in ['diff', 'show', 'log'] {
+				git_args.insert(3, '--no-ext-diff')
+				git_args.insert(4, '--no-textconv')
+			} else if sub == 'blame' {
+				git_args.insert(3, '--no-textconv')
+			}
+		}
+		run = ['env', 'GIT_OPTIONAL_LOCKS=0', 'GIT_PAGER=cat']
+		for arg in git_args {
+			run << arg
+		}
+	}
+	return run
+}
+
+fn timeout_argv(seconds int) []string {
+	if path := os.find_abs_path_of_executable('timeout') {
+		return [path, '${seconds}']
+	}
+	if path := os.find_abs_path_of_executable('gtimeout') {
+		return [path, '${seconds}']
+	}
+	return []
+}
+
+fn tool_bash_plan_with_timeout(command string, seconds int) ToolResult {
+	argv := tokenize_plan_command(command) or {
+		return ToolResult{
+			name:    'bash'
+			content: 'error: ${err.msg()}'
+		}
+	}
+	if problem := plan_command_error(argv) {
+		return ToolResult{
+			name:    'bash'
+			content: 'error: ${problem}'
+		}
+	}
+	mut run := plan_adjust_argv(argv)
+	prefix := timeout_argv(seconds)
+	for j in 0 .. prefix.len {
+		run.insert(0, prefix[prefix.len - 1 - j])
+	}
+	res := os.exec(run)
+	out := truncate_output(res.output)
+	if res.exit_code == 0 {
+		return ToolResult{
+			name:    'bash'
+			content: out
+		}
+	}
+	return ToolResult{
+		name:    'bash'
+		content: 'exit code ${res.exit_code}\n${out}'
+	}
+}
+
+fn tool_bash_plan(command string) ToolResult {
+	return tool_bash_plan_with_timeout(command, default_bash_timeout)
+}
+
 pub fn execute_tool(call provider.ToolCall) ToolResult {
 	args := json2.decode[map[string]string](call.function.arguments) or {
 		return ToolResult{
@@ -199,6 +595,27 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 			}
 		}
 	}
+}
+
+// execute_plan_tool is the second layer of plan-mode enforcement: it rejects
+// every tool except read and bash, and bash only runs read-only commands.
+pub fn execute_plan_tool(call provider.ToolCall) ToolResult {
+	if call.function.name != 'read' && call.function.name != 'bash' {
+		return ToolResult{
+			name:    call.function.name
+			content: 'error: tool ${call.function.name} is not available in plan mode'
+		}
+	}
+	args := json2.decode[map[string]string](call.function.arguments) or {
+		return ToolResult{
+			name:    call.function.name
+			content: 'error: invalid arguments: ${err}'
+		}
+	}
+	if call.function.name == 'read' {
+		return tool_read(args['path'] or { '' })
+	}
+	return tool_bash_plan(args['command'] or { '' })
 }
 
 pub fn read_tool_def() provider.ToolDef {
@@ -287,4 +704,8 @@ fn bash_tool_def() provider.ToolDef {
 
 pub fn all_tool_defs() []provider.ToolDef {
 	return [read_tool_def(), write_tool_def(), edit_tool_def(), bash_tool_def()]
+}
+
+pub fn plan_tool_defs() []provider.ToolDef {
+	return [read_tool_def(), bash_tool_def()]
 }

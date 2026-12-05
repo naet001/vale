@@ -22,6 +22,7 @@ pub:
 	tool     string
 	args     string
 	result   string
+	failed   bool
 	buffered bool
 }
 

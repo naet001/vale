@@ -87,8 +87,8 @@ fn system_prompt(mode Mode) string {
 			'You are Vale, an AI coding agent running in PLAN mode. ' +
 				'Your job is to understand the task and produce an implementation plan. ' +
 				'Follow this process: ' +
-				'1. PERCEIVE: Use the read tool to inspect relevant files, ' +
-				'understand the project structure, existing implementation, ' +
+				'1. PERCEIVE: Use the read tool and the read-only bash tool to inspect ' +
+				'relevant files, understand the project structure, existing implementation, ' +
 				'dependencies, and coding conventions. ' +
 				'2. THINK: Identify the problem, requirements, constraints, ' +
 				'dependencies, edge cases, and the smallest viable solution. ' +
@@ -96,7 +96,10 @@ fn system_prompt(mode Mode) string {
 				'3. VERIFY: Check that the proposed plan addresses the request, ' +
 				'fits the existing architecture, and includes suitable tests. ' +
 				'You are strictly read-only. Never write, edit, or delete files. ' +
-				'Never execute shell commands. Only use the read tool. ' +
+				'In plan mode the bash tool has no shell: use one command with no pipes, ' +
+				'redirects, separators, globs, or variable expansion. Only read-only commands ' +
+				'(such as ls, cat, head, tail, wc, find, grep, rg, jq, and git status/log/diff/show) ' +
+				'are allowed; unsafe commands are rejected. ' +
 				'Output a short, ordered implementation plan. Include relevant files, ' +
 				'important decisions, and verification steps. ' +
 				'State assumptions and blockers clearly. ' +
@@ -136,7 +139,7 @@ fn system_prompt(mode Mode) string {
 
 fn tool_defs_for(mode Mode) []provider.ToolDef {
 	return match mode {
-		.plan { [tools.read_tool_def()] }
+		.plan { tools.plan_tool_defs() }
 		.build { tools.all_tool_defs() }
 	}
 }
@@ -146,6 +149,7 @@ pub:
 	tool   string
 	args   string
 	result string
+	failed bool
 }
 
 pub struct TurnResult {
@@ -278,11 +282,8 @@ pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 				tool: call.function.name
 				args: call.function.arguments
 			})
-			result := if mode == .plan && call.function.name != 'read' {
-				tools.ToolResult{
-					name:    call.function.name
-					content: 'error: tool ${call.function.name} is not available in plan mode'
-				}
+			result := if mode == .plan {
+				tools.execute_plan_tool(call)
 			} else {
 				tools.execute_tool(call)
 			}
@@ -297,11 +298,13 @@ pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 				kind:   .tool_result
 				tool:   call.function.name
 				result: result.content
+				failed: failed
 			})
 			steps << TurnStep{
 				tool:   call.function.name
 				args:   call.function.arguments
 				result: result.content
+				failed: failed
 			}
 			a.messages << provider.ChatMessage{
 				role:         'tool'

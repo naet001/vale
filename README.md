@@ -24,7 +24,8 @@ terminal UI.
 - **write** — create or overwrite a file, creating parent directories.
 - **edit** — replace one exact occurrence of a string in an existing file.
 - **bash** — run a shell command and return its output.
-- **plan mode** — read-only. Only the `read` tool is offered to the model.
+- **plan mode** — read-only. `read` and a no-shell, allowlisted `bash` are
+  offered to the model.
 - **build mode** — all four tools are available. Commands run without an
   approval prompt.
 - **one conversation** — switching modes keeps the transcript and the model
@@ -156,7 +157,8 @@ to select text natively (the exact modifier is terminal-dependent).
 
 Build mode executes shell commands as soon as the model asks for them. Run vale
 in a directory you are willing to change, and use plan mode when you want
-inspection without side effects.
+inspection without side effects. Plan mode's `bash` has no shell and runs only
+an allowlist of read-only commands; it is a guardrail, not a sandbox.
 
 ## Development
 
