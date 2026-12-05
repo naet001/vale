@@ -1,14 +1,24 @@
 # vale — V implementation.
 #
-# `make test` deliberately passes the root sources (`*.v`) instead of `.`:
-# V's test runner recurses into the gitignored `bobatea/` dependency for `.`,
-# and some of bobatea's own tests do not compile against V's stdlib termios.
+# `make test` passes the root sources (`*.v`) plus each package directory
+# explicitly instead of `.`: V's test runner recurses into the gitignored
+# `bobatea/` dependency for `.`, and some of bobatea's own tests do not compile
+# against V's stdlib termios.
+#
+# `ui.v` and its tests stay in the root `main` package. V 0.5.2's test runner
+# rejects tests for a subpackage that imports bobatea (bobatea's nested
+# `lib/term/ui` module causes a duplicate `C.termios` declaration). Keeping the
+# bobatea-dependent UI in the main module sidesteps that compiler bug; the
+# markdown renderer has no bobatea dependency and is a normal package.
 
 V      ?= v
 BIN    ?= vale
 PREFIX ?= $(HOME)/.local
 
-.PHONY: all build run test prod install clean help
+PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render
+SRCS ?= main.v ui.v logging config turn provider tools agent render
+
+.PHONY: all build run test fmt prod install clean help
 
 all: build
 
@@ -19,7 +29,10 @@ run: prod
 	./$(BIN)
 
 test:
-	$(V) test *.v
+	$(V) test *.v $(PKGS)
+
+fmt:
+	$(V) fmt -w $(SRCS)
 
 prod:
 	$(V) -prod -o $(BIN) .
@@ -37,7 +50,8 @@ help:
 	@echo "  all    build the debug binary (default)"
 	@echo "  build  build the debug binary"
 	@echo "  run    build, then run the TUI"
-	@echo "  test   run the root test suite (v test *.v)"
+	@echo "  test   run the root and package test suites"
+	@echo "  fmt    format every source file"
 	@echo "  prod   build an optimized binary with -prod"
 	@echo "  install build the debug binary and install/update it under PREFIX/bin (default: ~/.local/bin)"
 	@echo "  clean  remove the binary"
