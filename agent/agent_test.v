@@ -189,7 +189,7 @@ fn test_build_mode_offers_all_tools() {
 
 	_ := a.run_turn('build it', .build)
 	assert state.tools.len == 1
-	assert state.tools[0] == ['read', 'write', 'bash']
+	assert state.tools[0] == ['read', 'write', 'edit', 'bash']
 }
 
 fn test_plan_mode_refuses_write_even_if_model_requests_it() {
@@ -215,6 +215,32 @@ fn test_plan_mode_refuses_write_even_if_model_requests_it() {
 	assert result.steps.len == 1
 	assert result.steps[0].result.contains('not available in plan mode')
 	assert !os.exists(path)
+}
+
+fn test_plan_mode_refuses_edit_even_if_model_requests_it() {
+	dir := agent_temp_dir('plan-gate-edit')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'forbidden.txt')
+	os.write_file(path, 'original') or { panic(err) }
+
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [
+			tool_reply('call_1', 'edit', '{"path":"${path}","old_string":"original","new_string":"changed"}'),
+			text_reply('I could not edit in plan mode'),
+		]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 3
+	}, fake)
+
+	result := a.run_turn('edit a file', .plan)
+	assert result.steps.len == 1
+	assert result.steps[0].result.contains('not available in plan mode')
+	assert os.read_file(path) or { '' } == 'original'
 }
 
 fn test_agent_rewrites_system_prompt_when_mode_changes() {

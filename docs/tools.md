@@ -1,6 +1,6 @@
 # Tools
 
-vale exposes three tools to the model. Each tool has a JSON schema in the
+vale exposes four tools to the model. Each tool has a JSON schema in the
 request, and each call is executed locally by `tools/tools.v`. Tool failures are not
 fatal: they are returned to the model as text beginning with `error:`.
 
@@ -36,10 +36,37 @@ Writes a file, creating parent directories as needed.
 
 Behavior:
 
-- Existing files are overwritten completely. There is no append or patch mode.
+- Existing files are overwritten completely. There is no append mode; use
+  `edit` for targeted replacements.
 - Parent directories are created with `mkdir_all` when they do not exist.
 - Success is reported as `wrote N bytes to PATH`.
 - Empty `content` is allowed and produces an empty file.
+- This tool is not offered in plan mode, and plan mode refuses it even if the
+  model requests it.
+
+## `edit`
+
+Replaces one exact occurrence of a string in an existing file.
+
+| Argument | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | yes | File to edit |
+| `old_string` | string | yes | Exact text to replace; must occur exactly once |
+| `new_string` | string | yes | Replacement text; may be empty to delete |
+
+Behavior:
+
+- The file must already exist. `edit` never creates a file; use `write` for
+  that.
+- Matching is byte-exact, so whitespace, indentation, and line endings must
+  match the file.
+- `old_string` must occur exactly once. Zero matches and multiple matches both
+  return an `error: ...` result and leave the file unchanged; include more
+  surrounding context to disambiguate.
+- Only the matched text is replaced; the rest of the file is preserved.
+- An empty `new_string` deletes the matched text.
+- `old_string` and `new_string` must differ.
+- Success is reported as `edited PATH (N -> M bytes)`.
 - This tool is not offered in plan mode, and plan mode refuses it even if the
   model requests it.
 
@@ -90,9 +117,10 @@ The schemas sent to the provider live next to the implementations:
 
 - `read_tool_def()`
 - `write_tool_def()`
+- `edit_tool_def()`
 - `bash_tool_def()`
 - `all_tool_defs()`
 
-`tool_defs_for(mode)` selects which set is sent: `read` in plan mode, all three
+`tool_defs_for(mode)` selects which set is sent: `read` in plan mode, all four
 in build mode. Keeping the schemas beside the code means adding a tool requires
 changing one file (plus its tests).

@@ -612,7 +612,7 @@ fn tool_summary(tool string, args string) string {
 	}
 	parsed := json2.decode[map[string]string](args) or { return args }
 	return match tool {
-		'read', 'write' { parsed['path'] or { '' } }
+		'read', 'write', 'edit' { parsed['path'] or { '' } }
 		'bash' { parsed['command'] or { '' } }
 		else { args }
 	}

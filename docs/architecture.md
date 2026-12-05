@@ -15,7 +15,7 @@ model asks.
 | `ui.v` (root `main`) | bobatea model: transcript, input editing, spinner, steering, cancellation, color mapping |
 | `agent/` | Mode-aware conversation loop, tool execution, events, steering |
 | `provider/` | OpenAI-compatible streaming HTTP client and wire types |
-| `tools/` | `read`, `write`, `bash` implementations, schemas, and dispatch |
+| `tools/` | `read`, `write`, `edit`, `bash` implementations, schemas, and dispatch |
 | `config/` | XDG TOML and environment parsing and validation |
 | `logging/` | Thread-safe file logger, levels, path resolution, safe previews |
 | `turn/` | Shared turn primitives: `TurnEvent`, `CancelToken`, `SteerQueue` |

@@ -2,8 +2,8 @@
 
 vale is an interactive terminal coding agent written in V. It sends a
 conversation to an OpenAI-compatible `/chat/completions` endpoint, lets the
-model call three tools (`read`, `write`, `bash`), and shows the whole exchange
-in a TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
+model call four tools (`read`, `write`, `edit`, `bash`), and shows the whole
+exchange in a TUI built with [bobatea](https://git.catkin.dev/tauraamui/bobatea).
 
 There is one binary and one conversation; responses stream as they arrive and
 there is no plugin system. Configuration is an optional TOML file plus
@@ -30,7 +30,7 @@ environment variables. Diagnostics can be written to a file for debugging.
    `VALE_MAX_STEPS` is reached. It also consumes steering messages and checks
    for cancellation.
 4. `provider/` performs the streaming HTTP request and assembles the reply.
-5. `tools/` implements and describes the three tools.
+5. `tools/` implements and describes the four tools.
 6. `render/` converts markdown into styled runs for the transcript.
 7. `logging/` writes optional diagnostics to a file without disturbing the TUI.
 

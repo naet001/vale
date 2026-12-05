@@ -34,13 +34,13 @@ absent from the API request, and the executor rejects them.
 
 Build mode is the default. It is for making changes.
 
-- `read`, `write`, and `bash` are all offered.
+- `read`, `write`, `edit`, and `bash` are all offered.
 - The system prompt guides the model to inspect current behavior, make the
   smallest safe change, consider edge cases, add tests when needed, verify the
   result, and report changes and remaining issues.
-- `write` and `bash` execute immediately. There is no approval prompt and no
-  dry-run step. In particular, a `bash` call can do anything the user's shell
-  can do.
+- `write`, `edit`, and `bash` execute immediately. There is no approval prompt
+  and no dry-run step. In particular, a `bash` call can do anything the user's
+  shell can do.
 
 Run vale in a directory you are willing to modify, and prefer plan mode when
 you only want analysis.
@@ -78,7 +78,8 @@ reason privately and not expose its chain-of-thought.
 - **plan** — inspect relevant files, identify requirements, constraints, and
   edge cases, then check a short, ordered plan against the architecture. Include
   relevant files, decisions, tests, assumptions, and blockers. Use only `read`;
-  never write files, execute shell commands, or claim implementation or tests.
+  never write or edit files, execute shell commands, or claim implementation or
+  tests.
 - **build** — inspect current behavior, define the smallest safe change, and
   implement it with available tools. Avoid unrelated changes; add tests when
   needed; run relevant checks; fix issues introduced by the change. Report what

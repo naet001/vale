@@ -100,7 +100,8 @@ fn system_prompt(mode Mode) string {
 				'Define the smallest safe implementation. Consider edge cases, ' +
 				'existing behavior, and possible regressions. ' +
 				'Reason privately. Do not expose internal chain-of-thought. ' +
-				'3. ACT: Implement the solution using write and bash. ' +
+				'3. ACT: Implement the solution using write, edit, and bash. ' +
+				'Prefer edit for targeted changes; use write for new files or full rewrites. ' +
 				'Work in small, focused steps. Follow existing project conventions. ' +
 				'Avoid unrelated changes, unnecessary abstractions, and duplicated code. ' +
 				'Add or update tests when needed. ' +

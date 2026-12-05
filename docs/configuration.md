@@ -147,7 +147,7 @@ The server must support:
 - `role: "tool"` messages with `tool_call_id`.
 
 A server that ignores tools may still answer plain questions, but it cannot use
-vale's read/write/bash loop.
+vale's read/write/edit/bash loop.
 
 ## Logging
 

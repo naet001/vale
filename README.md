@@ -22,9 +22,10 @@ terminal UI.
 
 - **read** — read a file from disk.
 - **write** — create or overwrite a file, creating parent directories.
+- **edit** — replace one exact occurrence of a string in an existing file.
 - **bash** — run a shell command and return its output.
 - **plan mode** — read-only. Only the `read` tool is offered to the model.
-- **build mode** — all three tools are available. Commands run without an
+- **build mode** — all four tools are available. Commands run without an
   approval prompt.
 - **one conversation** — switching modes keeps the transcript and the model
   history.
@@ -123,7 +124,7 @@ to select text natively (the exact modifier is terminal-dependent).
 
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit together
-- [docs/tools.md](docs/tools.md) — the read, write and bash tools
+- [docs/tools.md](docs/tools.md) — the read, write, edit and bash tools
 - [docs/modes.md](docs/modes.md) — plan and build modes
 - [docs/configuration.md](docs/configuration.md) — TOML file and environment variables
 - [docs/development.md](docs/development.md) — building, testing, layout
