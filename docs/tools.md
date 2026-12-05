@@ -1,7 +1,7 @@
 # Tools
 
 vale exposes three tools to the model. Each tool has a JSON schema in the
-request, and each call is executed locally by `tools.v`. Tool failures are not
+request, and each call is executed locally by `tools/tools.v`. Tool failures are not
 fatal: they are returned to the model as text beginning with `error:`.
 
 Tool results are capped at **64 KiB**. Longer output is cut and followed by:

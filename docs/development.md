@@ -98,7 +98,8 @@ The `Makefile` wraps the common commands:
 ```sh
 make build    # debug binary at ./vale
 make run      # build, then run the TUI
-make test     # v test *.v
+make test     # root tests plus each package
+make fmt      # format all of vale's sources
 make prod     # optimized -prod binary at ./vale
 make install  # build debug binary and install/update ~/.local/bin/vale
 make clean    # remove ./vale
@@ -159,29 +160,33 @@ source patch to this Vale repository; it belongs in the V checkout.
 ## Tests
 
 ```sh
-v fmt -w *.v
-make test     # same as: v test *.v
+make fmt
+make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render
 ```
 
-Target the root sources explicitly: `.` would recurse into the gitignored
-`bobatea/` dependency as well.
+The package list is explicit: `.` would recurse into the gitignored `bobatea/`
+dependency as well. `ui.v` and its tests stay in the root `main` package because
+V 0.5.2's test runner rejects a subpackage test that imports bobatea (bobatea's
+nested `lib/term/ui` module causes a duplicate `C.termios` declaration). Keep
+bobatea-dependent code in `main`; `render/` is deliberately bobatea-free.
 
-The suite is split by component:
+The suite is split by package:
 
 | File | Covers |
 | --- | --- |
-| `config_test.v` | XDG TOML and environment parsing and validation |
-| `provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
-| `agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
-| `tools_test.v` | read/write/bash behavior, truncation, timeout |
-| `ui_test.v` | Input editing and layout, keys, tick/spinner, streaming rendering |
-| `log_test.v` | Levels, path resolution, previews, file writing, permissions |
-| `main_test.v` | Quit key handling |
+| `config/config_test.v` | XDG TOML and environment parsing and validation |
+| `provider/provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
+| `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
+| `tools/tools_test.v` | read/write/bash behavior, truncation, timeout |
+| `ui_test.v` (root) | Input editing and layout, keys, tick/spinner, streaming rendering |
+| `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
+| `main_test.v` (root) | Quit key handling |
+| `render/render_test.v` | Markdown rendering and reflow |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
 access or an API key. Config tests pass explicit paths to `load_config_from()` or
 set `XDG_CONFIG_HOME` to a temporary directory, so they never read your real
-config. `v test *.v` compiles each test file separately, so the first run can
+config. The test runner compiles each test file separately, so the first run can
 take a while.
 
 ## Manual TUI checks
@@ -270,14 +275,17 @@ The API key and Authorization header are never logged. Use
 
 ```
 .
-├── main.v          entry point
-├── ui.v            bobatea model and rendering
-├── agent.v         conversation loop and modes
-├── provider.v      OpenAI-compatible client
-├── tools.v         tool implementations and schemas
-├── config.v        TOML and environment configuration
-├── log.v           diagnostic logger
-├── *_test.v        unit tests
+├── main.v          entry point and wiring
+├── ui.v            bobatea model and rendering (root main package)
+├── ui_test.v       TUI tests (root main package)
+├── main_test.v     quit-key tests (root main package)
+├── agent/          conversation loop and modes
+├── provider/       OpenAI-compatible client and wire types
+├── tools/          tool implementations and schemas
+├── config/         TOML and environment configuration
+├── logging/        diagnostic logger
+├── turn/           shared turn events, cancellation, steering
+├── render/         markdown renderer (no bobatea dependency)
 ├── bobatea/        gitignored project-local dependency (v install --local)
 ├── docs/           documentation
 ├── v.mod           module metadata
@@ -286,17 +294,17 @@ The API key and Authorization header are never logged. Use
 
 ## Style
 
-- `v fmt -w *.v` before committing. Format only vale's sources: `.` would also
-  format the project-local `bobatea/` dependency.
+- `make fmt` before committing. It lists vale's sources explicitly: `.` would
+  also format the project-local `bobatea/` dependency.
 - Conventional commit messages, one logical change per commit.
-- Keep each commit compiling and passing `v test *.v`.
+- Keep each commit compiling and passing `make test`.
 - Prefer small functions and explicit error strings over abstractions.
 - Tool errors are returned as text to the model; programming errors are not
   silently swallowed.
 
 ## Adding a tool
 
-1. Implement `tool_<name>` in `tools.v` and return a `ToolResult`.
+1. Implement `tool_<name>` in `tools/tools.v` and return a `ToolResult`.
 2. Add `<name>_tool_def()` with its JSON schema.
 3. Add it to `all_tool_defs()` and to `execute_tool`'s dispatch.
 4. Decide which mode may use it in `tool_defs_for`.

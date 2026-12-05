@@ -1,9 +1,9 @@
 # AGENTS.md
 
-`vale` is a coding agent written in V with a bobatea TUI. All
-source is a single V module (`main`) in the repo root; there is no package split
-and no persistence beyond the optional diagnostic log. Detailed behavior docs
-live in `docs/`.
+`vale` is a coding agent written in V with a bobatea TUI. The repo root is the
+`main` package (wiring + the bobatea-dependent UI); every other concern is a
+sibling package under its own directory. There is no persistence beyond the
+optional diagnostic log. Detailed behavior docs live in `docs/`.
 
 ## Setup and checks
 
@@ -18,21 +18,36 @@ live in `docs/`.
   debug binary. Without a working endpoint the TUI still starts and shows an
   error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
-  `v fmt -w *.v`
-  `v test *.v` (or `make test`).
-- `v test *.v` compiles each `*_test.v` separately, so the first run is slow. No
-  network or API key is needed.
-- Run one test: `v test *.v -run-only test_name` (the flag is `-run-only`, not
-  `-run`). Run one file: `v test agent_test.v`.
+  `make fmt` (or `v fmt -w main.v ui.v logging config turn provider tools agent
+  render`) and `make test`.
+- `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
+  ./agent ./render`. The package list is explicit because `v test .` recurses
+  into the gitignored `bobatea/` dependency.
+- Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
+  subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
+  duplicate `C.termios` declaration). Keep bobatea-dependent code in `main`.
+  `render/` deliberately has no bobatea dependency, so it is a normal package.
+- Tests compile each `*_test.v` separately, so the first run is slow. No network
+  or API key is needed.
+- Run one test: `v test <dir_or_file> -run-only test_name` (the flag is
+  `-run-only`, not `-run`). Run one file: `v test agent/agent_test.v`.
 - The TUI needs a real terminal because bobatea queries its size. Use `tmux` for
   scripted checks; `script` is unreliable. See `docs/development.md`.
 
 ## Architecture and invariants
 
 - `main.v` loads config, creates the shared `Agent`, and starts bobatea.
-  `ui.v` owns the model/transcript/input, `agent.v` the turn loop and mode
-  gating, `provider.v` HTTP/SSE, `tools.v` tool implementations/schemas,
-  `config.v` XDG TOML + env, and `log.v` the diagnostic file logger.
+  `ui.v` owns the model/transcript/input. Packages: `agent/` the turn loop and
+  mode gating, `provider/` HTTP/SSE and wire types, `tools/` tool
+  implementations/schemas, `config/` XDG TOML + env, `logging/` the diagnostic
+  file logger, `turn/` the shared `TurnEvent`/`CancelToken`/`SteerQueue`
+  primitives, and `render/` the markdown-to-styled-runs renderer.
+- Import direction is one-way: `logging` and `turn` are leaves; `config`
+  imports `logging`; `provider` imports `config`, `logging`, `turn`; `tools`
+  imports `provider`; `agent` imports `config`, `logging`, `turn`, `provider`,
+  `tools`; `render` imports only `x.markdown`; the root `main` package imports
+  `agent`, `config`, `logging`, `turn`, and `render`. Do not introduce a cycle:
+  V has no circular imports.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
   execution happen on the background thread. The UI drains the bounded event
@@ -41,12 +56,12 @@ live in `docs/`.
   with text during a turn pushes onto `SteerQueue`; do not reintroduce a `busy`
   guard that drops keys. Mouse wheel events arrive as `bobatea.MouseMsg` and
   share `scroll_lines` with `PgUp`/`PgDn`, so both keep the same follow state.
-- Keep the turn's shared state in the existing primitives: a `TurnEvent`
-  channel for agent → UI updates, `SteerQueue` for UI → agent messages drained
-  before each request, and a mutex-based `CancelToken` checked between chunks
-  and around tools. A cancellation channel would consume the signal; the flag
-  is read by both the loop and the provider.
-- `provider.v` streams with `on_progress_body` and assembles `tool_calls`
+- Keep the turn's shared state in the existing primitives in `turn/`: a
+  `TurnEvent` channel for agent → UI updates, `SteerQueue` for UI → agent
+  messages drained before each request, and a mutex-based `CancelToken` checked
+  between chunks and around tools. A cancellation channel would consume the
+  signal; the flag is read by both the loop and the provider.
+- `provider/provider.v` streams with `on_progress_body` and assembles `tool_calls`
   fragments by index. Keep the buffered JSON fallback for servers that ignore
   `stream: true`. The request uses `stream: true`, disables HTTP/2 and
   connection reuse, allows a two-minute read timeout, and caps copied progress
@@ -56,15 +71,16 @@ live in `docs/`.
   `messages[0]` with the current mode's system prompt on every turn.
 - Reasoning is display-only. `delta.reasoning_content` (falling back to
   `delta.reasoning`) becomes `.reasoning_delta` and a transcript block that
-  collapses to `Thought for Xs`. It must never enter `ChatMessage` or
+  collapses to `Thought for Xs`. It must never enter `provider.ChatMessage` or
   `Agent.messages`, be replayed to the provider, or be logged; logs may record a
   character count only.
 - Plan mode is enforced twice: `tool_defs_for(.plan)` sends only `read`, and
   `run_turn` rejects any non-`read` call the model returns anyway. Keep both
   layers.
-- To add a tool: implement `tool_<name>` and `<name>_tool_def` in `tools.v`,
-  register it in `all_tool_defs` and `execute_tool`, decide mode access in
-  `agent.v`, add tests, and update `docs/tools.md` + `docs/modes.md`.
+- To add a tool: implement `tool_<name>` and `<name>_tool_def` in
+  `tools/tools.v`, register it in `all_tool_defs` and `execute_tool`, decide
+  mode access in `agent/agent.v`, add tests, and update `docs/tools.md` +
+  `docs/modes.md`.
 - Tool arguments are decoded into `map[string]string`, and tool schemas only
   support string properties. Generalize dispatch before adding non-string
   arguments.
@@ -77,12 +93,13 @@ live in `docs/`.
   `load_config_from(path)` or a temporary `XDG_CONFIG_HOME` so they never read
   the developer's real config, and must unset `VALE_LOG_LEVEL`/`VALE_LOG_FILE`
   so they never inherit the developer's environment.
-- `log.v` must stay nil-safe (`Logger{}` is a no-op), thread-safe, and
+- `logging/log.v` must stay nil-safe (`Logger{}` is a no-op), thread-safe, and
   non-fatal: a failed log open disables logging but never aborts a turn. Logs go
   to a file because the TUI owns the terminal. Never log the API key or
   Authorization header; content previews are truncated and single-line. Keep
   `info` metadata-only-ish and put per-event payload previews behind `debug`.
-  `log_test.v` must use temporary paths, never the real XDG state directory.
+  `logging/log_test.v` must use temporary paths, never the real XDG state
+  directory.
 - `bash` uses `sh -c` and merges stderr. It only time-limits commands when
   `timeout` or `gtimeout` is on `PATH`; the timeout test assumes `timeout`.
 - Root `index.html` and `styles.css` are a standalone portfolio mockup, separate
@@ -90,8 +107,8 @@ live in `docs/`.
 
 ## Conventions
 
-- `v fmt -w *.v` before committing; `.v` files use tabs and LF.
+- `make fmt` before committing; `.v` files use tabs and LF.
 - Conventional commits, one logical change each; every commit should compile and
-  pass `v test *.v` (`docs/development.md`).
+  pass `make test` (`docs/development.md`).
 - Keep `docs/*.md` in sync with behavior; they are detailed and currently
   accurate.

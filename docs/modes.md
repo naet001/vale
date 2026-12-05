@@ -72,7 +72,7 @@ mode.
 
 ## Prompt text
 
-The prompts live in `system_prompt(mode)` in `agent.v`. Both ask the model to
+The prompts live in `system_prompt(mode)` in `agent/agent.v`. Both ask the model to
 reason privately and not expose its chain-of-thought.
 
 - **plan** — inspect relevant files, identify requirements, constraints, and

@@ -1,22 +1,26 @@
 # Architecture
 
-vale is a single V module (`main`) split across a few files. There is no
-framework beyond bobatea. Conversation state lives in memory for the lifetime of
-the process. Vale also saves reasoning-effort changes to its config file and can
-write an optional diagnostic log; tools can write wherever the model asks.
+vale is split into small V packages. The root `main` package holds the entry
+point and the bobatea-dependent UI; the remaining concerns are sibling packages.
+There is no framework beyond bobatea. Conversation state lives in memory for the
+lifetime of the process. Vale also saves reasoning-effort changes to its config
+file and can write an optional diagnostic log; tools can write wherever the
+model asks.
 
 ## Components
 
-| File | Responsibility |
+| Package / file | Responsibility |
 | --- | --- |
 | `main.v` | Load configuration, create the shared agent, start the TUI |
-| `ui.v` | bobatea model: transcript, input editing, spinner, steering, cancellation |
-| `agent.v` | Mode-aware conversation loop, tool execution, events, steering |
-| `provider.v` | OpenAI-compatible streaming HTTP client and wire types |
-| `tools.v` | `read`, `write`, `bash` implementations, schemas, and dispatch |
-| `config.v` | XDG TOML and environment parsing and validation |
-| `log.v` | Thread-safe file logger, levels, path resolution, safe previews |
-| `*_test.v` | Unit tests for each component |
+| `ui.v` (root `main`) | bobatea model: transcript, input editing, spinner, steering, cancellation, color mapping |
+| `agent/` | Mode-aware conversation loop, tool execution, events, steering |
+| `provider/` | OpenAI-compatible streaming HTTP client and wire types |
+| `tools/` | `read`, `write`, `bash` implementations, schemas, and dispatch |
+| `config/` | XDG TOML and environment parsing and validation |
+| `logging/` | Thread-safe file logger, levels, path resolution, safe previews |
+| `turn/` | Shared turn primitives: `TurnEvent`, `CancelToken`, `SteerQueue` |
+| `render/` | Markdown-to-styled-runs renderer, independent of bobatea |
+| `*_test.v` | Unit tests, colocated with the package they cover |
 
 ## Startup
 
@@ -180,7 +184,7 @@ allows a two-minute read timeout, and caps copied progress at 1 MiB.
 
 ## Logging
 
-`log.v` wraps V's `log.ThreadSafeLog` in a small `Logger` value. A zero-value
+`logging/log.v` wraps V's `log.ThreadSafeLog` in a small `Logger` value. A zero-value
 `Logger` is a no-op, so tests and callers that do not configure logging need no
 checks. `new_logger` resolves the path, creates the parent directory, pre-creates
 the file with `0600` permissions, and flushes every line so the final events

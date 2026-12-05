@@ -137,8 +137,8 @@ inspection without side effects.
 ## Development
 
 ```sh
-v fmt -w *.v
-v test *.v
+make fmt
+make test
 ```
 
 See [docs/development.md](docs/development.md) for details.
