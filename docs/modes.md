@@ -47,6 +47,10 @@ absent from the API request, and the plan executor rejects them plus any unsafe
 destructive commands and shell injection, but a repository can still influence a
 tool through its own configuration.
 
+Plan mode restricts the model, not the user. A `!` or `!!` shell command typed
+into the input still runs with your privileges in either mode. See
+[shell.md](shell.md).
+
 ## Build mode
 
 Build mode is the default. It is for making changes.

@@ -32,6 +32,9 @@ terminal UI.
   history; `/new` starts a fresh conversation.
 - **commands** — type `/` to fuzzy-search slash commands: `/new`, `/init`, and
   `/help`. See [Commands](#commands).
+- **shell input** — start a line with `!` to run a command and add its output to
+  context, or `!!` to run it without adding output to context. See
+  [docs/shell.md](docs/shell.md).
 - **streaming** — assistant text appears as it arrives, and tool calls show up
   as they run instead of waiting for the whole turn.
 - **thinking blocks** — reasoning streams under an animated `Thinking…` header,
@@ -126,13 +129,15 @@ the context on startup.
 | Key | Action |
 | --- | --- |
 | `/` | open the fuzzy command palette when typed at the start of the input |
+| `!cmd` | run a shell command and add its output to context |
+| `!!cmd` | run a shell command without adding its output to context |
 | `Enter` | send the input or run the highlighted command; while a turn runs, queue normal text as steering |
 | `Ctrl+O` | insert a newline (`Alt+Enter` too, where the terminal reports it) |
 | `Tab` | toggle plan/build mode; complete the highlighted command while the palette is open |
 | `PgUp` / `PgDn` | scroll the transcript 10 lines |
 | Mouse wheel | scroll the transcript 3 lines |
 | `Esc` | clear the input and close the command palette |
-| `Ctrl+C` | clear the input; with an empty input, cancel the running turn |
+| `Ctrl+C` | clear the input; with an empty input, cancel the running turn or stop waiting for a shell command |
 | `Ctrl+D` | quit, but only when the input is empty |
 | `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows |
 
@@ -145,6 +150,7 @@ to select text natively (the exact modifier is terminal-dependent).
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit together
 - [docs/commands.md](docs/commands.md) — the slash-command palette and commands
+- [docs/shell.md](docs/shell.md) — user-run `!` and `!!` shell commands
 - [docs/tools.md](docs/tools.md) — the read, write, edit and bash tools
 - [docs/modes.md](docs/modes.md) — plan and build modes
 - [docs/configuration.md](docs/configuration.md) — TOML file and environment variables

@@ -7,6 +7,7 @@ import config
 import json2
 import logging
 import render
+import shell
 import skills
 import time
 import turn
@@ -72,6 +73,8 @@ pub enum LineKind {
 	reasoning
 	tool
 	tool_output
+	shell
+	shell_output
 	error
 	info
 }
@@ -119,6 +122,8 @@ mut:
 	palette_index         int
 	palette_kind          string
 	busy                  bool
+	shell_running         bool
+	shell_id              int
 	follow                bool = true
 	scroll_pos            int
 	spinner               int
@@ -146,6 +151,13 @@ struct AgentReplyMsg {
 	result agent.TurnResult
 }
 
+struct ShellReplyMsg {
+	reply           shell.Result
+	command         string
+	include_context bool
+	id              int
+}
+
 struct TickMsg {}
 
 fn tick_cmd() bobatea.Cmd {
@@ -170,6 +182,8 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		cmd = app.handle_key(msg)
 	} else if msg is AgentReplyMsg {
 		cmd = app.handle_reply(msg)
+	} else if msg is ShellReplyMsg {
+		cmd = app.handle_shell_reply(msg)
 	} else if msg is bobatea.MouseMsg {
 		cmd = app.handle_mouse(msg)
 	} else if msg is TickMsg {
@@ -256,6 +270,14 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 				app.cfg.logger.info('ui cancel requested')
 				app.state.agent.cancel_turn()
 				app.activity = 'cancelling…'
+			} else if app.shell_running {
+				// os.exec cannot be interrupted once started. Stop tracking the
+				// result and let the child finish; the id check discards it.
+				app.shell_id++
+				app.shell_running = false
+				app.activity = ''
+				app.cfg.logger.info('ui shell detached')
+				app.command_info('stopped waiting for the shell command; it may still be running')
 			} else {
 				app.cfg.logger.debug('ui cancel ignored state=idle')
 			}
@@ -397,6 +419,9 @@ fn (app &App) palette_query() ?string {
 }
 
 fn (app &App) skill_palette_query() ?string {
+	if app.input_starts_with_shell() {
+		return none
+	}
 	if app.cursor < 0 || app.cursor > app.input.len {
 		return none
 	}
@@ -420,6 +445,18 @@ fn (app &App) skill_palette_query() ?string {
 
 fn (app &App) palette_open() bool {
 	return app.palette_query() != none || app.skill_palette_query() != none
+}
+
+// input_starts_with_shell mirrors submit's check: leading ASCII whitespace is
+// ignored, so " !ls" is a shell command and must not open the skill palette.
+fn (app &App) input_starts_with_shell() bool {
+	for r in app.input {
+		if r == ` ` || r == `\t` || r == `\n` || r == `\r` {
+			continue
+		}
+		return r == `!`
+	}
+	return false
 }
 
 fn (app &App) skill_palette_matches() []skills.Skill {
@@ -580,6 +617,11 @@ fn (mut app App) run_command(cmd commands.Command) bobatea.Cmd {
 				app.clear_input()
 				return bobatea.no_cmd
 			}
+			if app.shell_running {
+				app.command_info('cannot run /new while a shell command is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
 			app.clear_context()
 		}
 		'init' {
@@ -640,12 +682,16 @@ fn (mut app App) show_help() {
 			'  /new   Start a fresh conversation (clears context and history)\n' +
 			'  /init  Inspect the project and create or update AGENTS.md (build mode)\n' +
 			'  /help  Show this help\n\n' +
+			'Shell\n' +
+			'  !cmd   Run a shell command and add its output to context\n' +
+			'  !!cmd  Run a shell command without adding it to context\n\n' +
 			'Type / to open the command palette. Type to filter, ↑/↓ select, Tab completes, Enter runs, Esc closes.\n\n' +
 			'Tips\n' +
 			'  Tab switches plan/build; Alt+Tab cycles reasoning effort\n' +
 			'  Ctrl+O inserts a newline; Enter sends or steers\n' +
 			'  PgUp/PgDn or the mouse wheel scrolls the transcript\n' +
-			'  Ctrl+C clears the draft or cancels a running turn; Ctrl+D quits'
+			'  Ctrl+C clears the draft, cancels a turn, or stops waiting for a shell command\n' +
+			'  Ctrl+D quits'
 	}
 	app.follow = true
 }
@@ -659,6 +705,13 @@ fn (mut app App) command_info(text string) {
 }
 
 fn (mut app App) submit() bobatea.Cmd {
+	text := app.input.string().trim_space()
+	if invocation := parse_shell_command(text) {
+		if invocation.command == '' {
+			return bobatea.no_cmd
+		}
+		return app.start_shell(invocation.command, invocation.include_context)
+	}
 	if app.palette_open() {
 		if app.skill_palette_query() != none {
 			if app.selected_skill() != none {
@@ -671,7 +724,6 @@ fn (mut app App) submit() bobatea.Cmd {
 			return app.submit_palette()
 		}
 	}
-	text := app.input.string().trim_space()
 	if text == '' {
 		app.cfg.logger.debug('ui submit ignored empty')
 		return bobatea.no_cmd
@@ -692,6 +744,67 @@ fn (mut app App) submit() bobatea.Cmd {
 		return bobatea.no_cmd
 	}
 	return app.start_turn(text)
+}
+
+struct ShellCommand {
+	command         string
+	include_context bool
+}
+
+// parse_shell_command recognizes the leading shell marker: a single "!" adds
+// the command and output to model context; "!!" runs it as display-only.
+fn parse_shell_command(text string) ?ShellCommand {
+	if !text.starts_with('!') {
+		return none
+	}
+	silent := text.starts_with('!!')
+	mut prefix_len := 1
+	if silent {
+		prefix_len = 2
+	}
+	return ShellCommand{
+		command:         text[prefix_len..].trim_space()
+		include_context: !silent
+	}
+}
+
+fn (mut app App) start_shell(command string, include_context bool) bobatea.Cmd {
+	if app.state == unsafe { nil } {
+		return bobatea.no_cmd
+	}
+	if app.shell_running {
+		app.command_info('a shell command is already running')
+		return bobatea.no_cmd
+	}
+	label := if include_context { '! ' } else { '!! ' }
+	app.transcript << Line{
+		kind: .shell
+		text: label + command
+	}
+	app.clear_input()
+	app.shell_running = true
+	app.shell_id++
+	id := app.shell_id
+	was_ticking := app.busy
+	if !app.busy {
+		app.activity = 'running shell…'
+	}
+	app.follow = true
+	app.cfg.logger.info('ui shell start id=${id} include_context=${include_context} chars=${command.len}')
+	app.cfg.logger.debug('ui shell command=${logging.log_preview(command, 200)}')
+	shell_cmd := bobatea.cmd_fn(fn [command, include_context, id] () bobatea.Msg {
+		result := shell.run(command)
+		return ShellReplyMsg{
+			reply:           result
+			command:         command
+			include_context: include_context
+			id:              id
+		}
+	})
+	if was_ticking {
+		return shell_cmd
+	}
+	return bobatea.batch(shell_cmd, tick_cmd())
 }
 
 fn (mut app App) start_turn(text string) bobatea.Cmd {
@@ -729,6 +842,7 @@ fn (mut app App) start_turn_with_skills(text string, mode agent.Mode, display st
 	if app.state == unsafe { nil } {
 		return bobatea.no_cmd
 	}
+	already_ticking := app.busy || app.shell_running
 	if display != '' {
 		app.transcript << Line{
 			kind: .user
@@ -758,12 +872,15 @@ fn (mut app App) start_turn_with_skills(text string, mode agent.Mode, display st
 			result: result
 		}
 	})
+	if already_ticking {
+		return turn_cmd
+	}
 	return bobatea.batch(turn_cmd, tick_cmd())
 }
 
 fn (mut app App) handle_tick() bobatea.Cmd {
 	now := time.now().unix_milli()
-	if app.busy && app.last_tick_ms > 0 && now - app.last_tick_ms > 1000 {
+	if (app.busy || app.shell_running) && app.last_tick_ms > 0 && now - app.last_tick_ms > 1000 {
 		app.cfg.logger.warn('ui tick delayed by ${now - app.last_tick_ms}ms')
 	}
 	app.last_tick_ms = now
@@ -772,7 +889,7 @@ fn (mut app App) handle_tick() bobatea.Cmd {
 	if drained > 0 {
 		app.cfg.logger.debug('ui tick drained=${drained}')
 	}
-	if app.busy {
+	if app.busy || app.shell_running {
 		return tick_cmd()
 	}
 	app.activity = ''
@@ -1078,7 +1195,7 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 	app.finalize_thought()
 	app.finalize_stream_line()
 	app.busy = false
-	app.activity = ''
+	app.activity = if app.shell_running { 'running shell…' } else { '' }
 	app.stream_line = -1
 	app.cfg.logger.debug('ui reply error=${msg.result.error != ''} steps=${msg.result.steps.len} text_chars=${msg.result.text.len}')
 	if msg.result.error != '' {
@@ -1132,6 +1249,50 @@ fn (mut app App) handle_reply(msg AgentReplyMsg) bobatea.Cmd {
 		app.cfg.logger.info('ui follow-up turn for late steer')
 		return app.start_turn_with('', app.turn_mode, '')
 	}
+	return bobatea.no_cmd
+}
+
+fn (mut app App) handle_shell_reply(msg ShellReplyMsg) bobatea.Cmd {
+	if msg.id != app.shell_id {
+		app.cfg.logger.debug('ui shell result ignored id=${msg.id} current=${app.shell_id}')
+		return bobatea.no_cmd
+	}
+	app.shell_running = false
+	if !app.busy {
+		app.activity = ''
+	}
+	display := if msg.reply.output == '' { '(no output)' } else { msg.reply.output }
+	app.transcript << Line{
+		kind: .shell_output
+		text: display
+	}
+	if msg.reply.timed_out {
+		app.transcript << Line{
+			kind: .error
+			text: 'shell command timed out after ${shell.default_timeout_seconds}s'
+		}
+	} else if msg.reply.exit_code != 0 {
+		app.transcript << Line{
+			kind: .info
+			text: 'shell command exited with code ${msg.reply.exit_code}'
+		}
+	}
+	if msg.include_context && app.state != unsafe { nil } {
+		app.state.agent.add_shell_context(msg.command, msg.reply.output, msg.reply.exit_code, msg.reply.timed_out)
+		if app.busy {
+			app.transcript << Line{
+				kind: .info
+				text: 'shell output queued for the next turn'
+			}
+		}
+	} else if !msg.include_context {
+		app.transcript << Line{
+			kind: .info
+			text: 'output not added to context'
+		}
+	}
+	app.follow = true
+	app.cfg.logger.info('ui shell done id=${msg.id} exit=${msg.reply.exit_code} timed_out=${msg.reply.timed_out} chars=${msg.reply.output.len} include_context=${msg.include_context}')
 	return bobatea.no_cmd
 }
 
@@ -1674,6 +1835,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	})
 	status_mode := mode_name(if app.busy { app.turn_mode } else { app.mode })
 	effort_str := current_reasoning_effort(app.cfg)
+	shell_note := if app.shell_running { ' · shell running' } else { '' }
 	mut status := if app.palette_open() {
 		if app.active_palette_kind() == 'skill' {
 			'skill · ↑/↓ select · tab/enter complete · esc close'
@@ -1682,7 +1844,10 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		}
 	} else if app.busy {
 		frame := spinner_frames[app.spinner % spinner_frames.len]
-		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel · effort=${effort_str}'
+		'${status_mode} · ${frame} ${app.activity}${shell_note} · ctrl+c cancel · effort=${effort_str}'
+	} else if app.shell_running {
+		frame := spinner_frames[app.spinner % spinner_frames.len]
+		'${status_mode} · ${frame} running shell… · ctrl+c stop waiting · effort=${effort_str}'
 	} else {
 		'${status_mode} · enter send · ctrl+o newline · tab mode · alt+tab effort(${effort_str}) · pgup/pgdn · ctrl+d quit'
 	}
@@ -1803,6 +1968,8 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			prefix := match line.kind {
 				.user { '› ' }
 				.assistant { '● ' }
+				.shell { '' }
+				.shell_output { '  ' }
 				.thinking {
 					if idx == app.think_line {
 						spinner_frames[app.spinner % spinner_frames.len] + ' '
@@ -1919,6 +2086,20 @@ fn color_for(kind LineKind) bobatea.Color {
 				r: 130
 				g: 130
 				b: 130
+			}
+		}
+		.shell {
+			bobatea.Color{
+				r: 190
+				g: 220
+				b: 140
+			}
+		}
+		.shell_output {
+			bobatea.Color{
+				r: 150
+				g: 150
+				b: 150
 			}
 		}
 		.error {

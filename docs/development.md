@@ -169,9 +169,10 @@ The suite is split by package:
 | --- | --- |
 | `config/config_test.v` | XDG TOML and environment parsing and validation |
 | `provider/provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
-| `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation |
+| `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation, shell context |
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
-| `ui_test.v` (root) | Input editing and layout, keys, command palette, tick/spinner, streaming rendering |
+| `shell/shell_test.v` | user shell execution, stderr merge, exit codes, truncation, timeout |
+| `ui_test.v` (root) | Input editing and layout, keys, command palette, shell input, tick/spinner, streaming rendering |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
 | `main_test.v` (root) | Quit key handling |
 | `render/render_test.v` | Markdown rendering and reflow |
