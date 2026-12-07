@@ -7,7 +7,7 @@ import strconv
 import sync
 import toml
 
-const default_base_url = 'https://api.openai.com/v1'
+pub const default_base_url = 'https://api.openai.com/v1'
 const default_max_steps = 500
 pub const default_reasoning_effort = 'medium'
 const default_reasoning_effort_levels = ['low', 'medium', 'high']
@@ -15,19 +15,18 @@ const config_dir_name = 'vale'
 const config_file_name = 'config.toml'
 
 pub struct Config {
-pub:
-	api_key   string
-	base_url  string
-	model     string
-	max_steps int
-	log_level string
-	log_file  string
 pub mut:
+	api_key                  string
+	base_url                 string
+	model                    string
+	max_steps                int
+	log_level                string
+	log_file                 string
 	logger                   logging.Logger
 	reasoning_effort         string
 	reasoning_effort_levels  []string
 	reasoning_effort_warning string
-	reasoning_effort_path    string
+	config_path              string
 	effort                   &EffortSelection = unsafe { nil }
 }
 
@@ -36,6 +35,12 @@ pub struct EffortSelection {
 mut:
 	mu      &sync.Mutex = sync.new_mutex()
 	current string
+}
+
+// has_credentials reports whether vale can start a model turn. The provider
+// store may still fill missing values after a lenient load.
+pub fn (cfg &Config) has_credentials() bool {
+	return cfg.api_key != '' && cfg.model != ''
 }
 
 pub fn new_effort_selection(current string) &EffortSelection {
@@ -137,20 +142,19 @@ fn set_toml_string_line(lines []string, key string, value string) []string {
 	return set_toml_value_line(lines, key, json2.encode(value))
 }
 
-pub fn save_reasoning_effort(path string, effort string) ! {
+// write_private_config writes the file through a temporary sibling with private
+// permissions. The config directory and file may both contain an API key.
+fn write_private_config(path string, content string) ! {
 	if path == '' {
 		return error('config path is unavailable')
 	}
 	parent := os.dir(path)
-	os.mkdir_all(parent) or { return error('cannot create config directory ${parent}: ${err}') }
-	mut lines := []string{}
-	if os.exists(path) {
-		contents := os.read_file(path) or { return error('cannot read config ${path}: ${err}') }
-		lines = contents.split_into_lines()
+	if parent != '' && parent != '.' {
+		os.mkdir_all(parent, mode: 0o700) or {
+			return error('cannot create config directory ${parent}: ${err}')
+		}
+		os.chmod(parent, 0o700) or {}
 	}
-	lines = set_toml_string_line(lines, 'reasoning_effort', effort)
-	lines = set_toml_value_line(lines, 'reasoning_effort_override', 'true')
-	content := lines.join('\n') + '\n'
 	temp_path := '${path}.tmp-${os.getpid()}'
 	os.write_file(temp_path, content) or { return error('cannot write config ${temp_path}: ${err}') }
 	os.chmod(temp_path, 0o600) or {
@@ -164,11 +168,63 @@ pub fn save_reasoning_effort(path string, effort string) ! {
 	os.chmod(path, 0o600) or { return error('cannot restrict config permissions ${path}: ${err}') }
 }
 
+fn read_config_lines(path string) ![]string {
+	if path == '' || !os.exists(path) {
+		return []string{}
+	}
+	contents := os.read_file(path) or { return error('cannot read config ${path}: ${err}') }
+	return contents.split_into_lines()
+}
+
+pub fn save_reasoning_effort(path string, effort string) ! {
+	mut lines := read_config_lines(path)!
+	lines = set_toml_string_line(lines, 'reasoning_effort', effort)
+	lines = set_toml_value_line(lines, 'reasoning_effort_override', 'true')
+	write_private_config(path, lines.join('\n') + '\n')!
+}
+
+// save_active_connection mirrors the selected provider into the legacy config
+// fields so a config-only setup keeps working after a login or model change.
+pub fn save_active_connection(path string, base_url string, api_key string, model string) ! {
+	mut lines := read_config_lines(path)!
+	lines = set_toml_string_line(lines, 'base_url', base_url)
+	lines = set_toml_string_line(lines, 'api_key', api_key)
+	lines = set_toml_string_line(lines, 'model', model)
+	write_private_config(path, lines.join('\n') + '\n')!
+}
+
 pub fn load_config() !Config {
 	return load_config_from(config_path())
 }
 
+// load_config_lenient loads the same settings but does not require an API key or
+// model. The UI uses it so a first run can open the login flow instead of exiting.
+pub fn load_config_lenient() !Config {
+	return load_config_lenient_from(config_path())
+}
+
+pub fn load_config_lenient_from(path string) !Config {
+	return load_base_config(path)
+}
+
 fn load_config_from(path string) !Config {
+	cfg := load_base_config(path)!
+	if cfg.api_key == '' {
+		if path == '' {
+			return error('set VALE_API_KEY or OPENAI_API_KEY')
+		}
+		return error('set VALE_API_KEY, add api_key to ${path}, or set OPENAI_API_KEY')
+	}
+	if cfg.model == '' {
+		if path == '' {
+			return error('set VALE_MODEL')
+		}
+		return error('set VALE_MODEL or add model to ${path}')
+	}
+	return cfg
+}
+
+fn load_base_config(path string) !Config {
 	mut file := FileConfig{}
 	if path != '' && os.exists(path) {
 		file = load_file_config(path)!
@@ -181,22 +237,10 @@ fn load_config_from(path string) !Config {
 	if api_key == '' {
 		api_key = os.getenv('OPENAI_API_KEY')
 	}
-	if api_key == '' {
-		if path == '' {
-			return error('set VALE_API_KEY or OPENAI_API_KEY')
-		}
-		return error('set VALE_API_KEY, add api_key to ${path}, or set OPENAI_API_KEY')
-	}
 
 	mut model := os.getenv('VALE_MODEL')
 	if model == '' {
 		model = file.model
-	}
-	if model == '' {
-		if path == '' {
-			return error('set VALE_MODEL')
-		}
-		return error('set VALE_MODEL or add model to ${path}')
 	}
 
 	mut base_url := os.getenv('VALE_BASE_URL')
@@ -271,7 +315,7 @@ fn load_config_from(path string) !Config {
 		reasoning_effort:         effort
 		reasoning_effort_levels:  levels
 		reasoning_effort_warning: effort_warning
-		reasoning_effort_path:    path
+		config_path:              path
 		effort:                   new_effort_selection(effort)
 	}
 }

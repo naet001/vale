@@ -10,6 +10,7 @@ import time
 import turn
 
 const stream_read_timeout = 2 * time.minute
+const models_read_timeout = 30 * time.second
 const stream_copy_limit = 1024 * 1024
 const retry_max_retries = 4
 const retry_base_delay_ms = i64(1_000)
@@ -88,6 +89,80 @@ pub fn new_provider(cfg config.Config) Provider {
 		logger:   cfg.logger
 		effort:   cfg.effort
 	}
+}
+
+struct ModelsResponse {
+	data []config.ProviderModel
+}
+
+struct LegacyModelsResponse {
+	models []config.ProviderModel
+}
+
+pub fn models_endpoint(base_url string) string {
+	return '${base_url.trim_space().trim_right('/')}/models'
+}
+
+fn normalize_models(models []config.ProviderModel) ![]config.ProviderModel {
+	mut out := []config.ProviderModel{}
+	mut seen := map[string]bool{}
+	for model in models {
+		id := model.id.trim_space()
+		if id == '' || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out << config.ProviderModel{
+			id:       id
+			created:  model.created
+			owned_by: model.owned_by.trim_space()
+		}
+	}
+	if out.len == 0 {
+		return error('provider returned no models')
+	}
+	return out
+}
+
+// decode_models_body reads the OpenAI /models shape and tolerates servers that
+// use a top-level `models` array instead of `data`.
+pub fn decode_models_body(body string) ![]config.ProviderModel {
+	resp := json2.decode[ModelsResponse](body) or {
+		return error('invalid models response: ${err}')
+	}
+	mut models := resp.data.clone()
+	if models.len == 0 {
+		legacy := json2.decode[LegacyModelsResponse](body) or { LegacyModelsResponse{} }
+		models = legacy.models.clone()
+	}
+	return normalize_models(models)
+}
+
+// list_models fetches the provider's model list. It runs before a provider is
+// configured, so it takes the URL and key directly and never logs the key.
+pub fn list_models(base_url string, api_key string, logger logging.Logger) ![]config.ProviderModel {
+	url := models_endpoint(base_url)
+	mut req := http.new_request(.get, url, '')
+	req.add_header(.authorization, 'Bearer ${api_key}')
+	req.add_header(.accept, 'application/json')
+	req.enable_http2 = false
+	req.disable_connection_reuse = true
+	req.read_timeout = models_read_timeout
+	logger.info('models request start url=${url}')
+	resp := req.do() or {
+		logger.warn('models request failed url=${url} error=${logging.log_preview(err.msg(), 200)}')
+		return error('models request failed: ${err}')
+	}
+	if resp.status_code != 200 {
+		logger.warn('models request status=${resp.status_code} url=${url} body=${logging.log_preview(resp.body, 200)}')
+		return error('models request failed: status ${resp.status_code} ${logging.log_preview(resp.body, 200)}')
+	}
+	models := decode_models_body(resp.body) or {
+		logger.warn('models decode failed url=${url} error=${logging.log_preview(err.msg(), 200)}')
+		return err
+	}
+	logger.info('models fetched count=${models.len} url=${url}')
+	return models
 }
 
 struct ChatRequest {

@@ -8,13 +8,15 @@ fn names(cmds []Command) []string {
 	return out
 }
 
-fn test_all_lists_the_three_commands() {
-	assert names(all()) == ['new', 'init', 'help']
+fn test_all_lists_the_commands() {
+	assert names(all()) == ['login', 'models', 'new', 'init', 'help']
 }
 
 fn test_find_returns_a_command_or_none() {
 	found := find('new') or { panic('new should exist') }
 	assert found.name == 'new'
+	assert find('login') != none
+	assert find('models') != none
 	if _ := find('missing') {
 		assert false
 	}
@@ -42,7 +44,7 @@ fn test_fuzzy_score_prefers_prefix_and_compact_matches() {
 }
 
 fn test_filter_empty_query_returns_registry_order() {
-	assert names(filter('')) == ['new', 'init', 'help']
+	assert names(filter('')) == ['login', 'models', 'new', 'init', 'help']
 }
 
 fn test_filter_prefers_direct_name_matches() {
@@ -50,12 +52,16 @@ fn test_filter_prefers_direct_name_matches() {
 	assert filter('n')[0].name == 'new'
 	assert filter('in')[0].name == 'init'
 	assert filter('h')[0].name == 'help'
+	assert filter('login')[0].name == 'login'
+	assert filter('models')[0].name == 'models'
 }
 
 fn test_filter_matches_keywords() {
 	assert filter('clear')[0].name == 'new'
 	assert filter('agents')[0].name == 'init'
 	assert filter('keys')[0].name == 'help'
+	assert filter('provider')[0].name == 'login'
+	assert filter('pin')[0].name == 'models'
 }
 
 fn test_filter_returns_no_matches() {

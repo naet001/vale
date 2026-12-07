@@ -323,3 +323,58 @@ fn test_decode_reasoning_reads_buffered_response() {
 	assert msg.role == 'assistant'
 	assert msg.content == 'hi'
 }
+
+fn test_models_endpoint_strips_trailing_slash() {
+	assert models_endpoint('https://api.openai.com/v1/') == 'https://api.openai.com/v1/models'
+	assert models_endpoint(' https://api.openai.com/v1 ') == 'https://api.openai.com/v1/models'
+}
+
+fn test_decode_models_body_reads_openai_shape() {
+	body := '{"object":"list","data":[{"id":"gpt-4o","created":123,"owned_by":"openai"},{"id":"gpt-4o-mini","created":456,"owned_by":"openai"}]}'
+	models := decode_models_body(body) or {
+		assert false, err.msg()
+		return
+	}
+	assert models.len == 2
+	assert models[0].id == 'gpt-4o'
+	assert models[0].created == 123
+	assert models[0].owned_by == 'openai'
+}
+
+fn test_decode_models_body_reads_models_fallback() {
+	body := '{"models":[{"id":"local-model","owned_by":"local"}]}'
+	models := decode_models_body(body) or {
+		assert false, err.msg()
+		return
+	}
+	assert models.len == 1
+	assert models[0].id == 'local-model'
+	assert models[0].owned_by == 'local'
+}
+
+fn test_decode_models_body_normalizes_and_deduplicates() {
+	body := '{"data":[{"id":" a "},{"id":"a"},{"id":""},{"id":"b"}]}'
+	models := decode_models_body(body) or {
+		assert false, err.msg()
+		return
+	}
+	assert models.len == 2
+	assert models[0].id == 'a'
+	assert models[1].id == 'b'
+}
+
+fn test_decode_models_body_rejects_empty_results() {
+	decode_models_body('{"data":[]}') or {
+		assert err.msg().contains('no models')
+		return
+	}
+	assert false, 'expected an empty model list to fail'
+}
+
+fn test_decode_models_body_rejects_invalid_json() {
+	decode_models_body('not json') or {
+		assert err.msg().contains('invalid models response')
+		return
+	}
+	assert false, 'expected invalid JSON to fail'
+}

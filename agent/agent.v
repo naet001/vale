@@ -53,6 +53,17 @@ pub fn new_agent(cfg config.Config) Agent {
 	}
 }
 
+// reconfigure swaps the provider used by subsequent turns. The UI calls it
+// only while idle, so no turn can observe a half-updated backend.
+pub fn (mut a Agent) reconfigure(cfg config.Config) {
+	a.cfg = cfg
+	a.chatter = provider.new_provider(cfg)
+	a.instructions = load_instructions(os.join_path(os.getwd(), 'AGENTS.md')) or {
+		cfg.logger.warn('${err}; continuing without project instructions')
+		a.instructions
+	}
+}
+
 pub fn (mut a Agent) emit(event turn.TurnEvent) {
 	a.events <- event
 }

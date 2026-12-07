@@ -16,7 +16,7 @@ BIN    ?= vale
 PREFIX ?= $(HOME)/.local
 
 PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell
-SRCS ?= main.v ui.v logging config turn provider tools agent render commands skills shell
+SRCS ?= main.v ui.v login.v logging config turn provider tools agent render commands skills shell
 
 .PHONY: all build run test fmt prod install clean help
 
