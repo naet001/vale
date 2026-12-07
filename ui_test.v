@@ -335,6 +335,7 @@ fn test_tool_events_are_rendered() {
 	})
 	assert app.transcript[0].tool_status == .running
 	assert app.render_lines(80)[0].text == '□ Read (main.v)'
+	assert !app.render_lines(80)[0].batch_gutter
 	app.handle_turn_event(turn.TurnEvent{
 		kind:   .tool_result
 		tool:   'read'
@@ -357,6 +358,44 @@ fn test_tool_events_are_rendered() {
 	assert lines.len == 1
 	assert lines[0].kind == .tool
 	assert lines[0].text == '✓ Read (main.v)'
+}
+
+fn test_tool_batch_draws_subtle_gutter_for_calls_and_output() {
+	mut app := App{ busy: true }
+	app.handle_turn_event(turn.TurnEvent{
+		kind: .thinking
+	})
+	app.handle_turn_event(turn.TurnEvent{
+		kind: .tool_start
+		tool: 'read'
+		args: '{"path":"first.txt"}'
+	})
+	app.handle_turn_event(turn.TurnEvent{
+		kind:   .tool_result
+		tool:   'read'
+		result: 'first result'
+	})
+	app.handle_turn_event(turn.TurnEvent{
+		kind: .tool_start
+		tool: 'read'
+		args: '{"path":"second.txt"}'
+	})
+	app.handle_turn_event(turn.TurnEvent{
+		kind:   .tool_result
+		tool:   'read'
+		result: 'second result'
+	})
+
+	assert app.transcript[0].kind == .thinking
+	assert app.transcript[1].tool_group_id > 0
+	assert app.transcript[3].tool_group_id == app.transcript[1].tool_group_id
+	app.transcript[1].expanded = true
+	app.transcript[3].expanded = true
+	lines := app.render_lines(80)
+	assert lines[1].batch_gutter
+	assert lines[2].batch_gutter
+	assert lines[3].batch_gutter
+	assert lines[4].batch_gutter
 }
 
 fn test_failed_tool_event_marks_header_and_renders_cross() {

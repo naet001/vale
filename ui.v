@@ -84,14 +84,15 @@ pub enum ToolStatus {
 
 pub struct Line {
 pub mut:
-	kind         LineKind
-	text         string
-	markdown     bool
-	md_width     int
-	md_lines     []render.MdLine
-	tool_call_id int        // 0 = not a tool header/output; >0 pairs header+output
-	tool_status  ToolStatus // only meaningful on .tool header lines
-	expanded     bool       // only meaningful on .tool header lines
+	kind          LineKind
+	text          string
+	markdown      bool
+	md_width      int
+	md_lines      []render.MdLine
+	tool_call_id  int        // 0 = not a tool header/output; >0 pairs header+output
+	tool_group_id int        // >0 when this call belongs to a parallel tool batch
+	tool_status   ToolStatus // only meaningful on .tool header lines
+	expanded      bool       // only meaningful on .tool header lines
 }
 
 pub struct AgentState {
@@ -111,31 +112,34 @@ pub mut:
 	state      &AgentState = unsafe { nil }
 	transcript []Line
 mut:
-	mode             agent.Mode = .build
-	turn_mode        agent.Mode = .build
-	input            []rune
-	cursor           int
-	palette_index    int
-	palette_kind     string
-	busy             bool
-	follow           bool = true
-	scroll_pos       int
-	spinner          int
-	activity         string
-	stream_line      int = -1
-	streamed_text    string
-	think_line       int = -1
-	think_body_line  int = -1
-	think_started_ms i64
-	think_first_ms   i64
-	think_last_ms    i64
-	think_buffered   bool
-	turn_tools       int
-	last_tick_ms     i64
-	win_width        int
-	win_height       int
-	next_tool_id     int
-	hover_tool_idx   int = -1
+	mode                  agent.Mode = .build
+	turn_mode             agent.Mode = .build
+	input                 []rune
+	cursor                int
+	palette_index         int
+	palette_kind          string
+	busy                  bool
+	follow                bool = true
+	scroll_pos            int
+	spinner               int
+	activity              string
+	stream_line           int = -1
+	streamed_text         string
+	think_line            int = -1
+	think_body_line       int = -1
+	think_started_ms      i64
+	think_first_ms        i64
+	think_last_ms         i64
+	think_buffered        bool
+	turn_tools            int
+	tool_batch_id         int
+	tool_batch_count      int
+	current_tool_group_id int
+	last_tick_ms          i64
+	win_width             int
+	win_height            int
+	next_tool_id          int
+	hover_tool_idx        int = -1
 }
 
 struct AgentReplyMsg {
@@ -793,6 +797,8 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 	match event.kind {
 		.thinking {
 			app.begin_thought()
+			app.tool_batch_count = 0
+			app.current_tool_group_id = 0
 			app.activity = 'thinking…'
 		}
 		.retry {
@@ -830,23 +836,33 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 			app.finalize_stream_line()
 			app.activity = 'working…'
 			app.next_tool_id++
-			if event.tool == 'read_skill' {
-				app.transcript << Line{
-					kind:         .tool
-					text:         format_tool_call(event.tool, event.args)
-					tool_call_id: app.next_tool_id
-					tool_status:  .running
-					expanded:     false
+			if event.tool != 'read_skill' {
+				app.tool_batch_count++
+				if app.tool_batch_count == 2 {
+					app.tool_batch_id++
+					app.current_tool_group_id = app.tool_batch_id
+					prior_tool_id := app.next_tool_id - 1
+					for i in 0 .. app.transcript.len {
+						mut prior := app.transcript[i]
+						if prior.tool_call_id == prior_tool_id
+							&& (prior.kind == .tool || prior.kind == .tool_output) {
+							prior.tool_group_id = app.current_tool_group_id
+							app.transcript[i] = prior
+						}
+					}
 				}
-				app.turn_tools++
-				return
 			}
 			app.transcript << Line{
-				kind:         .tool
-				text:         format_tool_call(event.tool, event.args)
-				tool_call_id: app.next_tool_id
-				tool_status:  .running
-				expanded:     false
+				kind:          .tool
+				text:          format_tool_call(event.tool, event.args)
+				tool_call_id:  app.next_tool_id
+				tool_group_id: if event.tool == 'read_skill' {
+					0
+				} else {
+					app.current_tool_group_id
+				}
+				tool_status:   .running
+				expanded:      false
 			}
 			app.turn_tools++
 		}
@@ -864,18 +880,21 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 				return
 			}
 			text := if event.result == '' { '(no output)' } else { event.result }
+			mut group_id := 0
 			for i in 0 .. app.transcript.len {
 				mut line := app.transcript[i]
 				if line.kind == .tool && line.tool_call_id == app.next_tool_id {
 					line.tool_status = if event.failed { .failure } else { .success }
+					group_id = line.tool_group_id
 					app.transcript[i] = line
 					break
 				}
 			}
 			app.transcript << Line{
-				kind:         .tool_output
-				text:         text
-				tool_call_id: app.next_tool_id
+				kind:          .tool_output
+				text:          text
+				tool_call_id:  app.next_tool_id
+				tool_group_id: group_id
 			}
 			app.activity = 'working…'
 		}
@@ -1587,6 +1606,15 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 			break
 		}
 		line := lines[idx]
+		if line.batch_gutter {
+			ctx.set_color(bobatea.Color{
+				r: 75
+				g: 75
+				b: 75
+			})
+			ctx.draw_text(1, 2 + i, '│')
+			ctx.reset_color()
+		}
 		is_hovered := line.kind == .tool && line.line_idx == app.hover_tool_idx
 		if line.runs.len > 0 {
 			ctx.set_color(if is_hovered {
@@ -1594,9 +1622,9 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 			} else {
 				color_for(line.kind)
 			})
-			ctx.draw_text(1, 2 + i, line.text)
+			ctx.draw_text(if line.batch_gutter { 3 } else { 1 }, 2 + i, line.text)
 			ctx.reset_color()
-			mut x := 3
+			mut x := if line.batch_gutter { 5 } else { 3 }
 			for run in line.runs {
 				ctx.set_color(md_style_color(run.style))
 				if md_style_has_strikethrough(run.style) {
@@ -1618,7 +1646,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 			} else {
 				color_for(line.kind)
 			})
-			ctx.draw_text(1, 2 + i, line.text)
+			ctx.draw_text(if line.batch_gutter { 3 } else { 1 }, 2 + i, line.text)
 			ctx.reset_color()
 		}
 	}
@@ -1679,8 +1707,9 @@ pub fn (mut app App) clone() bobatea.Model {
 }
 
 struct RenderLine {
-	kind     LineKind
-	line_idx int // source transcript index
+	kind         LineKind
+	line_idx     int // source transcript index
+	batch_gutter bool
 mut:
 	text string
 	runs []render.MdRun
@@ -1689,9 +1718,11 @@ mut:
 fn (mut app App) render_lines(width int) []RenderLine {
 	mut out := []RenderLine{}
 	mut expanded_tools := map[int]bool{}
+	mut grouped_tools := map[int]bool{}
 	for line in app.transcript {
 		if line.kind == .tool && line.tool_call_id > 0 {
 			expanded_tools[line.tool_call_id] = line.expanded
+			grouped_tools[line.tool_call_id] = line.tool_group_id > 0
 		}
 	}
 	for idx in 0 .. app.transcript.len {
@@ -1745,24 +1776,27 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			if wrapped.len <= expanded_tool_output_cap {
 				for part in wrapped {
 					out << RenderLine{
-						kind:     .tool_output
-						line_idx: idx
-						text:     '  ' + part
+						kind:         .tool_output
+						line_idx:     idx
+						batch_gutter: grouped_tools[line.tool_call_id] or { false }
+						text:         '  ' + part
 					}
 				}
 			} else {
 				for i in 0 .. expanded_tool_output_cap {
 					out << RenderLine{
-						kind:     .tool_output
-						line_idx: idx
-						text:     '  ' + wrapped[i]
+						kind:         .tool_output
+						line_idx:     idx
+						batch_gutter: grouped_tools[line.tool_call_id] or { false }
+						text:         '  ' + wrapped[i]
 					}
 				}
 				omitted := wrapped.len - expanded_tool_output_cap
 				out << RenderLine{
-					kind:     .tool_output
-					line_idx: idx
-					text:     '  … ${omitted} lines truncated (cap)'
+					kind:         .tool_output
+					line_idx:     idx
+					batch_gutter: grouped_tools[line.tool_call_id] or { false }
+					text:         '  … ${omitted} lines truncated (cap)'
 				}
 			}
 		} else {
@@ -1788,9 +1822,10 @@ fn (mut app App) render_lines(width int) []RenderLine {
 			for i, part in wrapped {
 				text := if i == 0 { part } else { '  ' + part }
 				out << RenderLine{
-					kind:     line.kind
-					line_idx: idx
-					text:     text
+					kind:         line.kind
+					line_idx:     idx
+					batch_gutter: line.kind == .tool && line.tool_group_id > 0
+					text:         text
 				}
 			}
 		}
