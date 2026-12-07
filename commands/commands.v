@@ -14,6 +14,18 @@ pub:
 pub fn all() []Command {
 	return [
 		Command{
+			name:     'login'
+			summary:  'Configure a provider and API key'
+			usage:    '/login'
+			keywords: ['provider', 'api', 'key', 'setup', 'auth', 'connect', 'custom', 'signin']
+		},
+		Command{
+			name:     'models'
+			summary:  'Choose the active model; ctrl+p pins favorites'
+			usage:    '/models'
+			keywords: ['model', 'switch', 'pin', 'favorite', 'provider']
+		},
+		Command{
 			name:     'new'
 			summary:  'Start a fresh conversation (clears context and history)'
 			usage:    '/new'

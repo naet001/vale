@@ -1129,8 +1129,8 @@ fn test_slash_opens_the_command_palette() {
 	mut app := make_app()
 	app.handle_key(typed('/'))
 	assert app.palette_open()
-	assert palette_names(app) == ['new', 'init', 'help']
-	assert selected_command(app) == 'new'
+	assert palette_names(app) == ['login', 'models', 'new', 'init', 'help']
+	assert selected_command(app) == 'login'
 }
 
 fn test_palette_fuzzy_filters_commands() {
@@ -1144,15 +1144,15 @@ fn test_palette_fuzzy_filters_commands() {
 fn test_palette_arrow_keys_move_the_selection() {
 	mut app := make_app()
 	app.handle_key(typed('/'))
+	assert selected_command(app) == 'login'
+	app.handle_key(key('down'))
+	assert selected_command(app) == 'models'
+	app.handle_key(key('down'))
 	assert selected_command(app) == 'new'
 	app.handle_key(key('down'))
 	assert selected_command(app) == 'init'
-	app.handle_key(key('down'))
-	assert selected_command(app) == 'help'
-	app.handle_key(key('down'))
-	assert selected_command(app) == 'help'
 	app.handle_key(key('up'))
-	assert selected_command(app) == 'init'
+	assert selected_command(app) == 'new'
 }
 
 fn test_palette_tab_completes_the_selected_command() {
@@ -1169,7 +1169,7 @@ fn test_enter_on_bare_slash_completes_instead_of_running() {
 	app.handle_key(typed('/'))
 	cmd := app.handle_key(key('enter'))
 	assert cmd is bobatea.NoCmd
-	assert app.input.string() == '/new'
+	assert app.input.string() == '/login'
 	assert app.palette_open()
 	assert app.transcript.len == 0
 }

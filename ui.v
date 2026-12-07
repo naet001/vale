@@ -111,9 +111,12 @@ struct SkillMatch {
 
 pub struct App {
 pub mut:
-	cfg        config.Config
-	state      &AgentState = unsafe { nil }
-	transcript []Line
+	cfg            config.Config
+	state          &AgentState = unsafe { nil }
+	provider_store config.ProviderStore
+	providers_path string
+	login          LoginState
+	transcript     []Line
 mut:
 	mode                  agent.Mode = .build
 	turn_mode             agent.Mode = .build
@@ -184,6 +187,8 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		cmd = app.handle_reply(msg)
 	} else if msg is ShellReplyMsg {
 		cmd = app.handle_shell_reply(msg)
+	} else if msg is LoginModelsMsg {
+		cmd = app.handle_login_models(msg)
 	} else if msg is bobatea.MouseMsg {
 		cmd = app.handle_mouse(msg)
 	} else if msg is TickMsg {
@@ -223,7 +228,7 @@ fn (mut app App) cycle_reasoning_effort() {
 	}
 	app.cfg.reasoning_effort = next
 	app.cfg.logger.info('reasoning effort changed to ${next}')
-	config.save_reasoning_effort(app.cfg.reasoning_effort_path, next) or {
+	config.save_reasoning_effort(app.cfg.config_path, next) or {
 		warning := 'Could not save reasoning effort: ${err.msg()}'
 		app.cfg.logger.warn(warning)
 		app.transcript << Line{
@@ -236,6 +241,9 @@ fn (mut app App) cycle_reasoning_effort() {
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	mut key_name := msg.string()
 	key_name = if msg.alt && key_name == 'tab' { 'alt+tab' } else { key_name }
+	if app.login.active {
+		return app.handle_login_key(msg)
+	}
 	// The command palette owns the arrow keys and Tab while it is open so the
 	// user can pick a command without moving the input cursor or switching modes.
 	if key_name == 'up' || key_name == 'down' {
@@ -611,6 +619,32 @@ fn (mut app App) run_command(cmd commands.Command) bobatea.Cmd {
 		'help' {
 			app.show_help()
 		}
+		'login' {
+			if app.busy {
+				app.command_info('cannot run /login while a turn is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			if app.shell_running {
+				app.command_info('cannot run /login while a shell command is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			app.open_login(false)
+		}
+		'models' {
+			if app.busy {
+				app.command_info('cannot run /models while a turn is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			if app.shell_running {
+				app.command_info('cannot run /models while a shell command is running')
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			return app.open_models_picker()
+		}
 		'new' {
 			if app.busy {
 				app.command_info('cannot run /new while a turn is running')
@@ -679,6 +713,8 @@ fn (mut app App) show_help() {
 	app.transcript << Line{
 		kind: .info
 		text: 'Commands\n' +
+			'  /login  Configure a provider and API key\n' +
+			'  /models Choose the active model; ctrl+p pins favorites\n' +
 			'  /new   Start a fresh conversation (clears context and history)\n' +
 			'  /init  Inspect the project and create or update AGENTS.md (build mode)\n' +
 			'  /help  Show this help\n\n' +
@@ -889,7 +925,7 @@ fn (mut app App) handle_tick() bobatea.Cmd {
 	if drained > 0 {
 		app.cfg.logger.debug('ui tick drained=${drained}')
 	}
-	if app.busy || app.shell_running {
+	if app.busy || app.shell_running || app.login.fetching {
 		return tick_cmd()
 	}
 	app.activity = ''
@@ -1705,7 +1741,9 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	ctx.draw_text(1, 0, 'vale')
 	ctx.reset_color()
 
-	mode_color := if app.mode == .plan {
+	mode_color := if app.login.active {
+		login_accent_color()
+	} else if app.mode == .plan {
 		bobatea.Color{
 			r: 240
 			g: 200
@@ -1718,7 +1756,13 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 			b: 140
 		}
 	}
-	mode_label := if app.mode == .plan { '[PLAN]' } else { '[BUILD]' }
+	mode_label := if app.login.active {
+		'[LOGIN]'
+	} else if app.mode == .plan {
+		'[PLAN]'
+	} else {
+		'[BUILD]'
+	}
 	ctx.set_color(mode_color)
 	ctx.draw_text(7, 0, mode_label)
 	ctx.reset_color()
@@ -1728,7 +1772,36 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		g: 140
 		b: 140
 	})
-	ctx.draw_text(15, 0, 'model: ${app.cfg.model} · effort: ${current_reasoning_effort(app.cfg)}')
+	header_model := if app.cfg.model == '' { 'model: -' } else { 'model: ${app.cfg.model}' }
+	ctx.draw_text(15, 0, '${header_model} · effort: ${current_reasoning_effort(app.cfg)}')
+	ctx.reset_color()
+
+	ctx.set_color(bobatea.Color{
+		r: 70
+		g: 70
+		b: 70
+	})
+	ctx.draw_text(0, 1, '─'.repeat(width))
+	if app.login.active {
+		ctx.draw_text(0, height - 2, '─'.repeat(width))
+		ctx.reset_color()
+		cursor_x, cursor_y, has_cursor := app.draw_login(mut ctx, width, height)
+		ctx.set_color(bobatea.Color{
+			r: 110
+			g: 110
+			b: 110
+		})
+		ctx.draw_text(1, height - 1, clip_to_width(app.login_status(), width - 1))
+		ctx.reset_color()
+		if has_cursor {
+			ctx.show_cursor()
+			ctx.set_cursor_to_vertical_bar()
+			ctx.set_cursor_position(cursor_x + 1, cursor_y + 1)
+		} else {
+			ctx.hide_cursor()
+		}
+		return
+	}
 	ctx.reset_color()
 
 	layout := app.input_layout()
@@ -1742,7 +1815,6 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		g: 70
 		b: 70
 	})
-	ctx.draw_text(0, 1, '─'.repeat(width))
 	if separator_y > 1 {
 		ctx.draw_text(0, separator_y, '─'.repeat(width))
 	}
