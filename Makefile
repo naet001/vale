@@ -1,9 +1,9 @@
 # vale — V implementation.
 #
 # `make test` passes the root sources (`*.v`) plus each package directory
-# explicitly instead of `.`: V's test runner recurses into the gitignored
-# `bobatea/` dependency for `.`, and some of bobatea's own tests do not compile
-# against V's stdlib termios.
+# explicitly instead of `.`: V's test runner recurses into the `bobatea/`
+# dependency for `.`, and some of bobatea's own tests do not compile against
+# V's stdlib termios.
 #
 # `ui.v` and its tests stay in the root `main` package. V 0.5.2's test runner
 # rejects tests for a subpackage that imports bobatea (bobatea's nested

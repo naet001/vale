@@ -46,13 +46,10 @@ terminal UI.
 
 ## Quick start
 
-Requirements: V 0.5 or newer with project dependency lock support
-(`v install --locked --local`).
+Requirements: V 0.5 or newer and a C compiler. The pinned bobatea source is
+committed under `./bobatea`, so no dependency installation step is required.
 
 ```sh
-# from the repository root; installs the pinned bobatea checkout into ./bobatea
-v install --locked --local
-
 export VALE_API_KEY=sk-...
 export VALE_MODEL=gpt-4o-mini
 

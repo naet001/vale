@@ -9,10 +9,10 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
 
 - V 0.5+ plus a C compiler. The `tcc` fallback warning during builds/tests is
   harmless.
-- `bobatea` is a pinned git dependency declared in `v.mod` and locked by
-  `v.mod.lock`. Install it into this checkout before building:
-  `v install --locked --local`. That creates `./bobatea` (gitignored); do not
-  rely on a shared `~/.vmodules/bobatea`.
+- `bobatea` is a tracked source dependency under `./bobatea`, with its upstream
+  revision recorded in `v.mod.lock`. It is committed with this repository, so a
+  fresh checkout already has the dependency; do not rely on a shared
+  `~/.vmodules/bobatea`.
 - Build: `v -o vale .` (the `vale` binary is gitignored), or `make build`.
 - Run: `VALE_API_KEY=dummy VALE_MODEL=test v run .`, or `make run` for the
   debug binary. Without a working endpoint the TUI still starts and shows an
@@ -22,7 +22,7 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   render commands skills`) and `make test`.
 - `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
   ./agent ./render ./commands ./skills`. The package list is explicit because `v test .`
-  recurses into the gitignored `bobatea/` dependency.
+  recurses into `bobatea/` and some of its tests do not compile.
 - Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
   subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
   duplicate `C.termios` declaration). Keep bobatea-dependent code in `main`.

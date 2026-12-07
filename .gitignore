@@ -7,9 +7,6 @@ vale
 *.dylib
 *.dll
 
-# Project-local dependency installed by `v install --local`
-/bobatea/
-
 # Ignore binary output folders
 bin/
 

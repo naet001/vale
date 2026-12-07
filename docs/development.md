@@ -2,24 +2,17 @@
 
 ## Prerequisites
 
-- [V](https://vlang.io) 0.5 or newer (developed with 0.5.2), with project
-  dependency lock support (`v install --locked --local`).
-- The [bobatea](https://git.catkin.dev/tauraamui/bobatea) TUI library, pinned
-  as a git dependency in `v.mod`.
+- [V](https://vlang.io) 0.5 or newer (developed with 0.5.2).
 - A C compiler. V falls back to `cc` if `tcc` is unavailable; the fallback
   warning is harmless.
+- The [bobatea](https://git.catkin.dev/tauraamui/bobatea) TUI library, tracked
+  in `./bobatea` and pinned in `v.mod.lock`.
 
-Install the pinned dependencies into this checkout:
-
-```sh
-v install --locked --local
-```
-
-This clones `bobatea` into `./bobatea` (gitignored) at the revision recorded in
-`v.mod.lock`, so a checkout does not depend on a shared `~/.vmodules/bobatea`.
-To move the dependency forward, run `v update`, then commit the updated
-`v.mod.lock` with the code that needs it. The install fails if the locked
-revision is not yet on the bobatea remote; push bobatea before updating the lock.
+The pinned bobatea source is committed in `./bobatea`; a checkout therefore
+has the dependency without installing it into `~/.vmodules/bobatea`. Its source
+revision is recorded in `v.mod.lock`. To move bobatea forward, update the
+tracked source and lock revision together, and verify the new version against
+the parent project.
 
 ## Zig port prerequisites
 
@@ -112,7 +105,7 @@ DESTDIR=/tmp/package`. Running `make install` again replaces the installed binar
 with the newly built debug version.
 
 `make test` targets the root sources explicitly for the same reason described
-under [Tests](#tests): `.` recurses into the gitignored `bobatea/` dependency.
+under [Tests](#tests): `.` recurses into the committed `bobatea/` dependency.
 
 The equivalent raw commands:
 
@@ -164,8 +157,8 @@ make fmt
 make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands
 ```
 
-The package list is explicit: `.` would recurse into the gitignored `bobatea/`
-dependency as well. `ui.v` and its tests stay in the root `main` package because
+The package list is explicit: `.` would recurse into the `bobatea/` dependency
+as well. `ui.v` and its tests stay in the root `main` package because
 V 0.5.2's test runner rejects a subpackage test that imports bobatea (bobatea's
 nested `lib/term/ui` module causes a duplicate `C.termios` declaration). Keep
 bobatea-dependent code in `main`; `render/` is deliberately bobatea-free.
@@ -295,7 +288,7 @@ The API key and Authorization header are never logged. Use
 ├── turn/           shared turn events, cancellation, steering
 ├── render/         markdown renderer (no bobatea dependency)
 ├── commands/       command registry, fuzzy matcher, /init prompt
-├── bobatea/        gitignored project-local dependency (v install --local)
+├── bobatea/        tracked TUI dependency source
 ├── docs/           documentation
 ├── v.mod           module metadata
 └── v.mod.lock      pinned dependency revisions
