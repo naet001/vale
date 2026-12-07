@@ -3,7 +3,8 @@
 Type `/` as the first character of the input to open the command palette. The
 text after the slash is a fuzzy query: matching is a case-insensitive
 subsequence over the command name and its keywords, and direct name matches rank
-first.
+first. Shell commands use a separate `!` / `!!` prefix; see
+[shell.md](shell.md).
 
 ```
  /new          Start a fresh conversation (clears context and history)
@@ -39,8 +40,8 @@ Clears both histories:
 
 Streaming, reasoning, tool, scroll, and hover state are reset, and one info line
 is printed. Mode, reasoning effort, and configuration are unchanged. `/new` is
-refused while a turn is running because a background turn would otherwise write
-into reset history.
+refused while a turn or user shell command is running because background work
+would otherwise write into reset history.
 
 ### `/init`
 
@@ -79,6 +80,8 @@ transcript. It only edits the transcript, so it is available during a turn.
 | `/help` | runs | runs |
 | `/new` | runs | refused with an info line |
 | `/init` | runs | refused with an info line |
+| `!cmd` | runs; output queued for the next turn | runs; output queued for the next turn |
+| `!!cmd` | runs; display only | runs; display only |
 
 ## Implementation
 

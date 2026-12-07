@@ -3,6 +3,7 @@ module main
 import agent
 import bobatea
 import config
+import shell
 import skills
 import time
 import turn
@@ -840,6 +841,17 @@ fn test_tick_stops_when_idle() {
 	assert cmd is bobatea.NoCmd
 }
 
+fn test_tick_rearms_while_only_a_shell_command_runs() {
+	mut app := App{
+		shell_running: true
+		activity:      'running shell…'
+	}
+	cmd := app.handle_tick()
+	assert app.spinner == 1
+	assert app.activity == 'running shell…'
+	assert cmd is bobatea.TickCmd
+}
+
 fn test_tick_drains_turn_events() {
 	mut app := make_app()
 	app.busy = true
@@ -1246,4 +1258,173 @@ fn test_mode_tab_still_works_without_the_palette() {
 	mut app := make_app()
 	app.handle_key(key('tab'))
 	assert app.mode == .plan
+}
+
+fn test_parse_shell_command_distinguishes_bang_and_double_bang() {
+	included := parse_shell_command('!ls -la') or { panic('expected a shell command') }
+	assert included.command == 'ls -la'
+	assert included.include_context
+
+	silent := parse_shell_command('!!echo secret') or { panic('expected a shell command') }
+	assert silent.command == 'echo secret'
+	assert !silent.include_context
+
+	spaced := parse_shell_command('! printf hi') or { panic('expected a shell command') }
+	assert spaced.command == 'printf hi'
+	assert spaced.include_context
+
+	empty := parse_shell_command('!') or { panic('expected a shell command') }
+	assert empty.command == ''
+
+	if _ := parse_shell_command('hello') {
+		assert false
+	}
+}
+
+fn test_bang_submit_starts_a_shell_command() {
+	mut app := make_app()
+	app.input = '!printf hi'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	assert app.shell_running
+	assert app.shell_id == 1
+	assert app.input.len == 0
+	assert app.activity == 'running shell…'
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .shell
+	assert app.transcript[0].text == '! printf hi'
+}
+
+fn test_shell_submit_is_allowed_during_a_turn() {
+	mut app := make_app()
+	app.busy = true
+	app.input = '!!echo hidden'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	assert app.shell_running
+	assert app.transcript.len == 1
+	assert app.transcript[0].kind == .shell
+	assert app.transcript[0].text == '!! echo hidden'
+	assert !app.state.agent.has_steers()
+}
+
+fn test_bang_without_a_command_is_ignored() {
+	mut app := make_app()
+	app.input = '!'.runes()
+	app.cursor = 1
+	_ := app.submit()
+	assert !app.shell_running
+	assert app.input.string() == '!'
+	assert app.transcript.len == 0
+}
+
+fn test_second_shell_is_refused_while_one_runs() {
+	mut app := make_app()
+	app.input = '!sleep 1'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	app.input = '!ls'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	assert app.shell_running
+	assert app.shell_id == 1
+	assert app.input.string() == '!ls'
+	assert app.transcript[app.transcript.len - 1].text.contains('already running')
+}
+
+fn test_shell_reply_queues_context_for_bang() {
+	mut app := make_app()
+	app.input = '!ls'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	_ := app.handle_shell_reply(ShellReplyMsg{
+		id:              app.shell_id
+		command:         'ls'
+		include_context: true
+		reply:           shell.Result{
+			output:    'a.txt'
+			exit_code: 0
+		}
+	})
+	assert !app.shell_running
+	assert app.activity == ''
+	assert app.transcript.len == 2
+	assert app.transcript[1].kind == .shell_output
+	assert app.transcript[1].text == 'a.txt'
+	assert app.state.agent.pending_context_len() == 1
+}
+
+fn test_shell_reply_does_not_queue_context_for_double_bang() {
+	mut app := make_app()
+	app.input = '!!ls'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	_ := app.handle_shell_reply(ShellReplyMsg{
+		id:              app.shell_id
+		command:         'ls'
+		include_context: false
+		reply:           shell.Result{
+			output:    'secret'
+			exit_code: 0
+		}
+	})
+	assert app.state.agent.pending_context_len() == 0
+	assert app.transcript[app.transcript.len - 1].text == 'output not added to context'
+}
+
+fn test_shell_reply_during_a_turn_queues_context_for_the_next_turn() {
+	mut app := make_app()
+	app.busy = true
+	app.input = '!ls'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	_ := app.handle_shell_reply(ShellReplyMsg{
+		id:              app.shell_id
+		command:         'ls'
+		include_context: true
+		reply:           shell.Result{
+			output:    'a.txt'
+			exit_code: 0
+		}
+	})
+	assert app.state.agent.pending_context_len() == 1
+	assert app.transcript[app.transcript.len - 1].text.contains('queued for the next turn')
+}
+
+fn test_ctrl_c_detaches_an_idle_shell_command() {
+	mut app := make_app()
+	app.input = '!sleep 5'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	app.handle_key(key('ctrl+c'))
+	assert !app.shell_running
+	assert app.shell_id == 2
+	assert app.transcript[app.transcript.len - 1].text.contains('stopped waiting')
+	_ := app.handle_shell_reply(ShellReplyMsg{
+		id:              1
+		command:         'sleep 5'
+		include_context: true
+		reply:           shell.Result{}
+	})
+	assert app.state.agent.pending_context_len() == 0
+	assert app.transcript[app.transcript.len - 1].text.contains('stopped waiting')
+}
+
+fn test_new_is_refused_while_a_shell_command_runs() {
+	mut app := make_app()
+	app.input = '!sleep 1'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	app.input = '/new'.runes()
+	app.cursor = app.input.len
+	_ := app.submit()
+	assert app.shell_running
+	assert app.transcript[app.transcript.len - 1].text.contains('shell command is running')
+}
+
+fn test_shell_input_suppresses_the_skill_palette() {
+	mut app := make_app()
+	app.input = '!echo @foo'.runes()
+	app.cursor = app.input.len
+	assert !app.palette_open()
 }

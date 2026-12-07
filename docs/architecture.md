@@ -21,6 +21,7 @@ model asks.
 | `turn/` | Shared turn primitives: `TurnEvent`, `CancelToken`, `SteerQueue` |
 | `render/` | Markdown-to-styled-runs renderer, independent of bobatea |
 | `commands/` | Slash-command registry, fuzzy matcher, and `/init` prompt |
+| `shell/` | User-run `!` / `!!` command execution, timeout, stdin isolation, output cap |
 | `*_test.v` | Unit tests, colocated with the package they cover |
 
 ## Startup
@@ -85,8 +86,10 @@ The TUI never performs HTTP work on its update thread.
 Only one turn can run at a time, but the TUI stays interactive. Editing,
 scrolling, mode toggling, and `Enter` remain live while `busy` is true:
 
-- `Enter` with text pushes onto the `SteerQueue` and renders the message
+- `Enter` with normal text pushes onto the `SteerQueue` and renders the message
   immediately. The running loop drains the queue before its next model request.
+- `Enter` with `!cmd` or `!!cmd` starts a user shell command instead, even while
+  a turn is running.
 - `Ctrl+C` with an empty input sets the shared `CancelToken`.
 - `Tab` changes the mode for the next turn only.
 - `Alt+Tab` cycles the configured reasoning effort. The shared selection is read
@@ -98,12 +101,36 @@ before requests, and before and after each tool. A tool that is already running
 is allowed to finish; `bash` is still capped at 30 seconds. Cancelling produces
 the `cancelled` result, which the UI renders as `turn cancelled`.
 
+## User shell commands
+
+`!cmd` and `!!cmd` are handled by the UI, not by the model's tool loop. The input
+prefix is parsed in `App.submit()`; the command runs on a background bobatea
+command via `shell.run()` so `App.update` never blocks. The UI appends a
+`.shell` header and, when the result arrives, `.shell_output` plus any
+failure/timeout note.
+
+- `!` calls `Agent.add_shell_context()`, which pushes a formatted `user` message
+  onto a mutex-backed context queue. `run_turn` drains that queue after the
+  system prompt and before the turn's own user message. If the shell finishes
+  during a running turn, the output is therefore included in the next turn.
+- `!!` never calls `add_shell_context()`, so its output stays out of
+  `Agent.messages`.
+- `shell/` runs `sh -c` with stdin from `/dev/null` and a two-minute
+  `timeout`/`gtimeout` when available. Only one user shell command runs at a
+  time.
+- A shell command and an agent turn may run concurrently. They share the tick
+  chain: a tick is active while either `busy` or `shell_running`.
+- `Ctrl+C` stops waiting for an idle shell command; the child may continue and
+  its result is discarded by an id check.
+
 ## Two kinds of history
 
 - **Agent history** (`Agent.messages`) is what the model sees. It includes the
   system prompt (including startup-loaded `AGENTS.md` guidance when present),
   user messages, assistant tool calls, and tool results. It is sent in full on
-  every request, because the API is stateless.
+  every request, because the API is stateless. `!` shell output is queued and
+  appended as a `user` message at the start of the next turn; `!!` output never
+  enters it.
 - **UI transcript** (`App.transcript`) is what the user sees. It stores typed
   lines (`LineKind`) and is wrapped to the terminal width at draw time.
 
@@ -129,7 +156,10 @@ and execution.
   the input separator. While it is open, transcript clicks and hovers are
   suppressed; wheel scrolling still works.
 - `/help` only appends transcript info and is allowed while a turn runs.
-  `/new` and `/init` are refused while busy.
+  `/new` is refused while a turn or user shell command is running; `/init` is
+  refused while a turn is running.
+- Input starting with `!` is a user shell command, not a slash command. The `@`
+  skill palette is suppressed for that input. See [shell.md](shell.md).
 - `/init` dispatches a turn with `App.turn_mode = .build` even from plan mode,
   while `App.mode` (the header) stays unchanged. The status line shows
   `turn_mode` while busy. The transcript shows a compact `/init` line and the
@@ -242,6 +272,8 @@ disables itself and the turn continues.
   output is capped at 2000 wrapped rows with an overflow marker.
 - `bash` commands time out after 30 seconds when a `timeout` (or `gtimeout`)
   binary is available.
+- User-run `!` / `!!` commands time out after 120 seconds when a `timeout` (or
+  `gtimeout`) binary is available, and their output is capped at 64 KiB.
 - A turn stops with an error after `VALE_MAX_STEPS` model round trips (default
   500).
 - Tool errors are returned to the model as normal tool result text, so the model
@@ -262,6 +294,9 @@ Three small shared primitives connect the background turn to the UI:
 | `TurnEvent` channel | agent → UI | streaming text and reasoning, tool start/result, thinking; drained by ticks |
 | `SteerQueue` | UI → agent | mutex-protected list drained before each request |
 | `CancelToken` | UI → agent/provider | mutex flag read by both sides; never consumed |
+
+`Agent` uses a second `SteerQueue` for `!` shell context. It is drained at the
+start of a turn rather than before every request.
 
 `CancelToken` is a flag rather than a channel so reading it does not consume the
 signal and both the turn loop and the SSE callback can observe it. The

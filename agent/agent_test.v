@@ -158,6 +158,39 @@ fn test_agent_preloads_explicit_skill_as_hidden_tool_history() {
 	assert result.steps.len == 1
 }
 
+fn test_shell_context_message_includes_command_output_and_status() {
+	text := shell_context_message('ls -la', 'a.txt', 0, false)
+	assert text.contains('$ ls -la')
+	assert text.contains('exit code: 0')
+	assert text.contains('Output:')
+	assert text.contains('a.txt')
+	assert shell_context_message('false', '', 1, false).contains('(no output)')
+	assert shell_context_message('sleep', '', 124, true).contains('timed out')
+}
+
+fn test_agent_includes_shell_context_before_next_user_message() {
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('done')]
+	}
+	mut a := make_agent(config.Config{
+		max_steps: 1
+	}, fake)
+	a.add_shell_context('printf hi', 'hi', 0, false)
+	assert a.pending_context_len() == 1
+
+	_ := a.run_turn('what did it print?', .build)
+	assert a.messages.len == 4
+	assert a.messages[0].role == 'system'
+	assert a.messages[1].role == 'user'
+	assert a.messages[1].content.contains('$ printf hi')
+	assert a.messages[2].role == 'user'
+	assert a.messages[2].content == 'what did it print?'
+	assert a.messages[3].role == 'assistant'
+	assert a.pending_context_len() == 0
+}
+
 fn test_agent_returns_plain_reply() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{
@@ -518,10 +551,13 @@ fn test_clear_history_drops_messages_and_steers() {
 	assert a.messages.len > 0
 	a.add_steer('late')
 	assert a.has_steers()
+	a.add_shell_context('ls', 'a.txt', 0, false)
+	assert a.pending_context_len() == 1
 
 	a.clear_history()
 	assert a.history_len() == 0
 	assert a.messages.len == 0
 	assert !a.has_steers()
+	assert a.pending_context_len() == 0
 	assert !a.is_cancelled()
 }

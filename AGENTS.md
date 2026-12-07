@@ -19,9 +19,9 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
   `make fmt` (or `v fmt -w main.v ui.v logging config turn provider tools agent
-  render commands skills`) and `make test`.
+  render commands skills shell`) and `make test`.
 - `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
-  ./agent ./render ./commands ./skills`. The package list is explicit because `v test .`
+  ./agent ./render ./commands ./skills ./shell`. The package list is explicit because `v test .`
   recurses into the gitignored `bobatea/` dependency.
 - Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
   subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
@@ -42,18 +42,22 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   `tools/` tool implementations/schemas, `config/` XDG TOML + env, `logging/`
   the diagnostic file logger, `turn/` the shared
   `TurnEvent`/`CancelToken`/`SteerQueue` primitives, `render/` the
-  markdown-to-styled-runs renderer, and `commands/` the slash-command registry,
-  fuzzy matcher, and `/init` prompt.
-- Import direction is one-way: `logging`, `turn`, and `commands` are leaves;
-  `config` imports `logging`; `provider` imports `config`, `logging`, `turn`;
-  `tools` imports `provider`; `agent` imports `config`, `logging`, `turn`,
-  `provider`, `tools`; `render` imports only `x.markdown`; the root `main`
-  package imports `agent`, `commands`, `config`, `logging`, `turn`, and
-  `render`. Do not introduce a cycle: V has no circular imports.
+  markdown-to-styled-runs renderer, `commands/` the slash-command registry,
+  fuzzy matcher, and `/init` prompt, and `shell/` user-run `!`/`!!` command
+  execution.
+- Import direction is one-way: `logging`, `turn`, `commands`, and `shell` are
+  leaves; `config` imports `logging`; `provider` imports `config`, `logging`,
+  `turn`; `tools` imports `provider`; `agent` imports `config`, `logging`,
+  `turn`, `provider`, `tools`; `render` imports only `x.markdown`; the root
+  `main` package imports `agent`, `commands`, `config`, `logging`, `render`,
+  `shell`, `turn`, and `skills`. Do not introduce a cycle: V has no circular
+  imports.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
-  execution happen on the background thread. The UI drains the bounded event
-  channel on every tick and again in `handle_reply`.
+  execution happen on the background thread. User `!`/`!!` commands use the
+  same mechanism through `shell.run`, and one tick chain serves both `busy` and
+  `shell_running`. The UI drains the bounded event channel on every tick and
+  again in `handle_reply`.
 - Editing, submit, scrolling, and mode toggling stay live while busy. `Enter`
   with text during a turn pushes onto `SteerQueue`; do not reintroduce a `busy`
   guard that drops keys. Mouse wheel events arrive as `bobatea.MouseMsg` and
@@ -71,16 +75,27 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
 - The two histories are deliberate: `Agent.messages` is structured and resent in
   full each request; `App.transcript` is display-only. `Agent.run_turn` rewrites
   `messages[0]` with the current mode's system prompt on every turn.
-  `Agent.clear_history()` (used by `/new`) clears the model history and steers.
+  `Agent.clear_history()` (used by `/new`) clears the model history, steers, and
+  pending shell context. `!` output is queued via `Agent.add_shell_context` and
+  drained at the start of the next turn, before that turn's user message; `!!`
+  output never enters `Agent.messages`.
 - Commands are slash-prefixed and live in `commands/`; the UI executes them.
   Typing `/` at the start of the input opens the palette, `Up`/`Down` and `Tab`
   belong to the palette while it is open, and `Enter` routes through `submit()`.
   Keep the registry and fuzzy matcher pure (no imports beyond V builtins) and
   test them in `commands/commands_test.v`. `/help` is safe while a turn runs;
-  `/new` and `/init` must refuse while busy. `/init` is a model turn in
-  `.build` mode and stores it in `App.turn_mode` so the header can keep showing
-  the user's selected mode. Do not make `/init` write `AGENTS.md` locally, and
-  do not start loading `AGENTS.md` into context without an explicit request.
+  `/new` must refuse while busy or while a user shell command runs; `/init` must
+  refuse while busy. `/init` is a model turn in `.build` mode and stores it in
+  `App.turn_mode` so the header can keep showing the user's selected mode. Do not
+  make `/init` write `AGENTS.md` locally, and do not start loading `AGENTS.md`
+  into context without an explicit request.
+- Input starting with `!` is a user shell command handled by the UI, not a model
+  tool and not a slash command. `!cmd` runs through `shell.run` and queues the
+  command, exit code, and output for the next turn; `!!cmd` is display-only.
+  Shell commands are allowed in both modes and while a turn runs, but only one
+  may be in flight. `shell.run` uses `sh -c`, redirects stdin from `/dev/null`,
+  caps output at 64 KiB, and applies a 120-second `timeout`/`gtimeout` when
+  available. Suppress the `@` skill palette for `!` input. See `docs/shell.md`.
 - Reasoning is display-only. `delta.reasoning_content` (falling back to
   `delta.reasoning`) becomes `.reasoning_delta` and a transcript block that
   collapses to `Thought for Xs`. It must never enter `provider.ChatMessage` or
