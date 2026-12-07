@@ -3,6 +3,7 @@ module main
 import agent
 import bobatea
 import config
+import skills
 import time
 import turn
 
@@ -30,6 +31,31 @@ fn make_app() App {
 		win_width:  80
 		win_height: 24
 	}
+}
+
+fn test_skill_references_select_exact_skills_and_ignore_unknown_names() {
+	registry := skills.Registry{
+		skills: [
+			skills.Skill{
+				name: 'debugging'
+			},
+			skills.Skill{
+				name: 'git'
+			},
+		]
+	}
+	selected := skill_references_from('Use @debugging and @git, not @missing.', registry)
+	assert selected == ['debugging', 'git']
+}
+
+fn test_skill_palette_query_tracks_token_at_cursor() {
+	mut app := App{
+		input:  'fix @de now'.runes()
+		cursor: 7
+	}
+	assert app.skill_palette_query() or { '' } == 'de'
+	app.cursor = 5
+	assert app.skill_palette_query() or { '' } == ''
 }
 
 fn test_tab_toggles_mode() {

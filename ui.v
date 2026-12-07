@@ -7,6 +7,7 @@ import config
 import json2
 import logging
 import render
+import skills
 import time
 import turn
 
@@ -98,6 +99,12 @@ pub mut:
 	agent agent.Agent
 }
 
+struct SkillMatch {
+	skill skills.Skill
+	score int
+	rank  int
+}
+
 pub struct App {
 pub mut:
 	cfg        config.Config
@@ -109,6 +116,7 @@ mut:
 	input            []rune
 	cursor           int
 	palette_index    int
+	palette_kind     string
 	busy             bool
 	follow           bool = true
 	scroll_pos       int
@@ -214,11 +222,13 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	// user can pick a command without moving the input cursor or switching modes.
 	if key_name == 'up' || key_name == 'down' {
 		if app.palette_open() {
+			app.palette_kind = app.active_palette_kind()
 			app.move_palette(if key_name == 'up' { -1 } else { 1 })
 			return bobatea.no_cmd
 		}
 	}
 	if (key_name == 'tab' || key_name == 'ctrl+i') && app.palette_open() {
+		app.palette_kind = app.active_palette_kind()
 		app.complete_palette()
 		return bobatea.no_cmd
 	}
@@ -324,6 +334,7 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 }
 
 fn (mut app App) insert_runes(runes []rune) {
+	was_skill_palette := app.skill_palette_query() != none
 	mut next := []rune{cap: app.input.len + runes.len}
 	next << app.input[..app.cursor]
 	next << runes
@@ -331,12 +342,16 @@ fn (mut app App) insert_runes(runes []rune) {
 	app.input = next
 	app.cursor += runes.len
 	app.palette_index = 0
+	if was_skill_palette && app.skill_palette_query() == none {
+		app.palette_kind = ''
+	}
 }
 
 fn (mut app App) clear_input() {
 	app.input = []rune{}
 	app.cursor = 0
 	app.palette_index = 0
+	app.palette_kind = ''
 }
 
 fn (mut app App) move_cursor_vertical(delta int) {
@@ -353,6 +368,16 @@ fn (mut app App) move_cursor_vertical(delta int) {
 	app.cursor = layout.starts[target] + col
 }
 
+fn (app &App) active_palette_kind() string {
+	if app.palette_query() != none {
+		return 'command'
+	}
+	if app.skill_palette_query() != none {
+		return 'skill'
+	}
+	return ''
+}
+
 // palette_query returns the text after a leading slash. Multi-line input is
 // ordinary text, not a command query.
 fn (app &App) palette_query() ?string {
@@ -367,9 +392,61 @@ fn (app &App) palette_query() ?string {
 	return app.input[1..].string()
 }
 
+fn (app &App) skill_palette_query() ?string {
+	if app.cursor < 0 || app.cursor > app.input.len {
+		return none
+	}
+	mut start := app.cursor - 1
+	for start >= 0 && app.input[start] != `@` && app.input[start] != ` ` && app.input[start] != `\n` {
+		start--
+	}
+	if start < 0 || app.input[start] != `@` {
+		return none
+	}
+	if start > 0 && app.input[start - 1] != ` ` && app.input[start - 1] != `\n` {
+		return none
+	}
+	for i in start + 1 .. app.cursor {
+		if app.input[i] == `@` {
+			return none
+		}
+	}
+	return app.input[start + 1..app.cursor].string()
+}
+
 fn (app &App) palette_open() bool {
-	_ := app.palette_query() or { return false }
-	return true
+	return app.palette_query() != none || app.skill_palette_query() != none
+}
+
+fn (app &App) skill_palette_matches() []skills.Skill {
+	query := app.skill_palette_query() or { return []skills.Skill{} }
+	registry := skills.discover()
+	if query == '' {
+		return registry.skills
+	}
+	mut scored := []SkillMatch{}
+	for i, skill in registry.skills {
+		if score := commands.fuzzy_score(query, skill.name) {
+			scored << SkillMatch{
+				skill: skill
+				score: score
+				rank:  i
+			}
+		}
+	}
+	for i in 1 .. scored.len {
+		mut j := i
+		for j > 0 && (scored[j].score > scored[j - 1].score
+			|| (scored[j].score == scored[j - 1].score && scored[j].rank < scored[j - 1].rank)) {
+			scored[j - 1], scored[j] = scored[j], scored[j - 1]
+			j--
+		}
+	}
+	mut matches := []skills.Skill{cap: scored.len}
+	for item in scored {
+		matches << item.skill
+	}
+	return matches
 }
 
 fn (app &App) palette_matches() []commands.Command {
@@ -393,6 +470,10 @@ fn (app &App) palette_selected() ?commands.Command {
 }
 
 fn (mut app App) move_palette(delta int) {
+	if app.active_palette_kind() == 'skill' {
+		app.move_skill_palette(delta)
+		return
+	}
 	matches := app.palette_matches()
 	if matches.len == 0 {
 		return
@@ -406,7 +487,53 @@ fn (mut app App) move_palette(delta int) {
 	}
 }
 
+fn (mut app App) move_skill_palette(delta int) {
+	matches := app.skill_palette_matches()
+	if matches.len == 0 {
+		return
+	}
+	app.palette_index += delta
+	if app.palette_index < 0 {
+		app.palette_index = 0
+	}
+	if app.palette_index >= matches.len {
+		app.palette_index = matches.len - 1
+	}
+}
+
+fn (app &App) selected_skill() ?skills.Skill {
+	matches := app.skill_palette_matches()
+	if matches.len == 0 {
+		return none
+	}
+	mut index := app.palette_index
+	if index < 0 {
+		index = 0
+	}
+	if index >= matches.len {
+		index = matches.len - 1
+	}
+	return matches[index]
+}
+
 fn (mut app App) complete_palette() {
+	if app.palette_kind == 'skill' {
+		skill := app.selected_skill() or { return }
+		mut start := app.cursor - 1
+		for start >= 0 && app.input[start] != `@` {
+			start--
+		}
+		if start < 0 {
+			return
+		}
+		mut updated := app.input[..start].clone()
+		updated << ('@' + skill.name).runes()
+		updated << app.input[app.cursor..]
+		app.input = updated
+		app.cursor = start + ('@' + skill.name).runes().len
+		app.palette_index = 0
+		return
+	}
 	cmd := app.palette_selected() or { return }
 	app.input = ('/' + cmd.name).runes()
 	app.cursor = app.input.len
@@ -414,6 +541,14 @@ fn (mut app App) complete_palette() {
 }
 
 fn (mut app App) submit_palette() bobatea.Cmd {
+	if app.active_palette_kind() == 'skill' {
+		app.palette_kind = 'skill'
+		if app.selected_skill() != none {
+			app.complete_palette()
+			app.insert_runes([' '.runes()[0]])
+		}
+		return bobatea.no_cmd
+	}
 	query := app.palette_query() or { return bobatea.no_cmd }
 	if query.trim_space() == '' {
 		// A bare "/" completes the highlighted command instead of running it,
@@ -521,7 +656,16 @@ fn (mut app App) command_info(text string) {
 
 fn (mut app App) submit() bobatea.Cmd {
 	if app.palette_open() {
-		return app.submit_palette()
+		if app.skill_palette_query() != none {
+			if app.selected_skill() != none {
+				app.palette_kind = 'skill'
+				app.complete_palette()
+				app.insert_runes(' '.runes())
+				return bobatea.no_cmd
+			}
+		} else {
+			return app.submit_palette()
+		}
 	}
 	text := app.input.string().trim_space()
 	if text == '' {
@@ -547,12 +691,37 @@ fn (mut app App) submit() bobatea.Cmd {
 }
 
 fn (mut app App) start_turn(text string) bobatea.Cmd {
-	return app.start_turn_with(text, app.mode, text)
+	return app.start_turn_with_skills(text, app.mode, text, skill_references(text))
+}
+
+fn skill_references(text string) []string {
+	return skill_references_from(text, skills.discover())
+}
+
+fn skill_references_from(text string, registry skills.Registry) []string {
+	mut selected := []string{}
+	for raw in text.split_any(' \t\r\n') {
+		if !raw.starts_with('@') || raw.len < 2 {
+			continue
+		}
+		mut name := raw[1..]
+		for name.len > 0 && name[name.len - 1] in [`,`, `.`, `;`, `:`, `!`, `?`, `)`, `]`, `}`] {
+			name = name[..name.len - 1]
+		}
+		if name != '' && registry.find(name) != none && name !in selected {
+			selected << name
+		}
+	}
+	return selected
 }
 
 // start_turn_with sends text to the model in mode while showing display in the
 // transcript. Commands use a compact display line for their long prompts.
 fn (mut app App) start_turn_with(text string, mode agent.Mode, display string) bobatea.Cmd {
+	return app.start_turn_with_skills(text, mode, display, [])
+}
+
+fn (mut app App) start_turn_with_skills(text string, mode agent.Mode, display string, selected_skills []string) bobatea.Cmd {
 	if app.state == unsafe { nil } {
 		return bobatea.no_cmd
 	}
@@ -579,8 +748,8 @@ fn (mut app App) start_turn_with(text string, mode agent.Mode, display string) b
 		app.cfg.logger.debug('ui turn input=${logging.log_preview(text, 200)}')
 	}
 	mut state := app.state
-	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode] () bobatea.Msg {
-		result := state.agent.run_turn(text, mode)
+	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode, selected_skills] () bobatea.Msg {
+		result := state.agent.run_turn_with_skills(text, mode, selected_skills)
 		return AgentReplyMsg{
 			result: result
 		}
@@ -661,6 +830,17 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 			app.finalize_stream_line()
 			app.activity = 'working…'
 			app.next_tool_id++
+			if event.tool == 'read_skill' {
+				app.transcript << Line{
+					kind:         .tool
+					text:         format_tool_call(event.tool, event.args)
+					tool_call_id: app.next_tool_id
+					tool_status:  .running
+					expanded:     false
+				}
+				app.turn_tools++
+				return
+			}
 			app.transcript << Line{
 				kind:         .tool
 				text:         format_tool_call(event.tool, event.args)
@@ -671,6 +851,18 @@ fn (mut app App) handle_turn_event(event turn.TurnEvent) {
 			app.turn_tools++
 		}
 		.tool_result {
+			if event.tool == 'read_skill' {
+				for i in 0 .. app.transcript.len {
+					mut line := app.transcript[i]
+					if line.kind == .tool && line.tool_call_id == app.next_tool_id {
+						line.tool_status = if event.failed { .failure } else { .success }
+						app.transcript[i] = line
+						break
+					}
+				}
+				app.activity = 'working…'
+				return
+			}
 			text := if event.result == '' { '(no output)' } else { event.result }
 			for i in 0 .. app.transcript.len {
 				mut line := app.transcript[i]
@@ -1184,9 +1376,55 @@ fn clip_to_width(text string, width int) string {
 	return runes[..width - 1].string() + '…'
 }
 
-// draw_palette paints the command palette over the bottom rows of the
-// transcript, just above the input separator.
+fn (mut app App) draw_skill_palette(mut ctx bobatea.Context, separator_y int, width int) {
+	matches := app.skill_palette_matches()
+	max_rows := separator_y - 2
+	if max_rows < 1 {
+		return
+	}
+	rows := if matches.len == 0 {
+		1
+	} else if matches.len > palette_max_rows {
+		palette_max_rows
+	} else {
+		matches.len
+	}
+	top := separator_y - rows
+	body_width := if width - 2 < 1 { 1 } else { width - 2 }
+	for i in 0 .. rows {
+		y := top + i
+		if matches.len == 0 {
+			ctx.set_color(bobatea.Color{ r: 210, g: 170, b: 100 })
+			ctx.draw_text(1, y, clip_to_width('no matching skills', body_width))
+			ctx.reset_color()
+			continue
+		}
+		idx := i
+		if idx >= matches.len {
+			break
+		}
+		skill := matches[idx]
+		text := clip_to_width('@${skill.name}   ${skill.description}', body_width)
+		if idx == app.palette_index {
+			bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{ r: 55, g: 62, b: 76 },
+				bobatea.Color{ r: 245, g: 245, b: 245 }, pad_right(text, body_width))
+			ctx.reset_bg_color()
+			ctx.reset_color()
+		} else {
+			ctx.set_color(bobatea.Color{ r: 155, g: 155, b: 155 })
+			ctx.draw_text(1, y, text)
+			ctx.reset_color()
+		}
+	}
+}
+
+// draw_palette paints a fuzzy command or skill palette over the bottom rows of
+// the transcript, just above the input separator.
 fn (mut app App) draw_palette(mut ctx bobatea.Context, separator_y int, width int) {
+	if app.active_palette_kind() == 'skill' {
+		app.draw_skill_palette(mut ctx, separator_y, width)
+		return
+	}
 	matches := app.palette_matches()
 	max_rows := separator_y - 2
 	if max_rows < 1 {
@@ -1405,7 +1643,11 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	status_mode := mode_name(if app.busy { app.turn_mode } else { app.mode })
 	effort_str := current_reasoning_effort(app.cfg)
 	mut status := if app.palette_open() {
-		'command · ↑/↓ select · tab complete · enter run · esc close'
+		if app.active_palette_kind() == 'skill' {
+			'skill · ↑/↓ select · tab/enter complete · esc close'
+		} else {
+			'command · ↑/↓ select · tab complete · enter run · esc close'
+		}
 	} else if app.busy {
 		frame := spinner_frames[app.spinner % spinner_frames.len]
 		'${status_mode} · ${frame} ${app.activity} · ctrl+c cancel · effort=${effort_str}'

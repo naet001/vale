@@ -3,6 +3,7 @@ module tools
 import json2
 import os
 import provider
+import skills
 
 const tool_output_limit = 64 * 1024
 const default_bash_timeout = 30
@@ -66,6 +67,10 @@ pub struct ToolResult {
 pub:
 	name    string
 	content string
+}
+
+pub fn truncate_skill_output(content string) string {
+	return truncate_output(content)
 }
 
 fn truncate_output(s string) string {
@@ -567,6 +572,21 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 		}
 	}
 	match call.function.name {
+		'read_skill' {
+			registry := skills.discover()
+			name := args['name'] or { '' }
+			path := args['path'] or { '' }
+			content := registry.read(name, path) or {
+				return ToolResult{
+					name:    'read_skill'
+					content: 'error: ${err.msg()}'
+				}
+			}
+			return ToolResult{
+				name:    'read_skill'
+				content: truncate_output(content)
+			}
+		}
 		'read' {
 			return tool_read(args['path'] or { '' })
 		}
@@ -600,6 +620,9 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 // execute_plan_tool is the second layer of plan-mode enforcement: it rejects
 // every tool except read and bash, and bash only runs read-only commands.
 pub fn execute_plan_tool(call provider.ToolCall) ToolResult {
+	if call.function.name == 'read_skill' {
+		return execute_tool(call)
+	}
 	if call.function.name != 'read' && call.function.name != 'bash' {
 		return ToolResult{
 			name:    call.function.name
@@ -702,10 +725,32 @@ fn bash_tool_def() provider.ToolDef {
 	}
 }
 
+pub fn read_skill_tool_def() provider.ToolDef {
+	return provider.ToolDef{
+		function: provider.FunctionDef{
+			name:        'read_skill'
+			description: 'Read a skill instruction file or supporting file from ~/.agents/skills. Use SKILL.md by leaving path empty; supporting paths must be relative to the named skill directory.'
+			parameters:  provider.Schema{
+				properties: {
+					'name': provider.Property{
+						typ:         'string'
+						description: 'Discovered skill name.'
+					}
+					'path': provider.Property{
+						typ:         'string'
+						description: 'Optional relative file path inside the skill directory, such as references/guide.md.'
+					}
+				}
+				required:   ['name']
+			}
+		}
+	}
+}
+
 pub fn all_tool_defs() []provider.ToolDef {
-	return [read_tool_def(), write_tool_def(), edit_tool_def(), bash_tool_def()]
+	return [read_tool_def(), read_skill_tool_def(), write_tool_def(), edit_tool_def(), bash_tool_def()]
 }
 
 pub fn plan_tool_defs() []provider.ToolDef {
-	return [read_tool_def(), bash_tool_def()]
+	return [read_tool_def(), read_skill_tool_def(), bash_tool_def()]
 }

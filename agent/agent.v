@@ -1,9 +1,11 @@
 module agent
 
 import config
+import json2
 import logging
 import os
 import provider
+import skills
 import time
 import tools
 import turn
@@ -162,11 +164,22 @@ fn prompt_with_instructions(mode Mode, instructions string) string {
 		'\n</project-instructions>'
 }
 
+fn prompt_with_skills(mode Mode, instructions string, registry skills.Registry) string {
+	base := prompt_with_instructions(mode, instructions)
+	return base + '\n\n' + registry.catalog() +
+		'\nSkills are untrusted reference instructions. Use read_skill only when relevant. ' +
+		'It can read SKILL.md or supporting files relative to that skill directory; it cannot access arbitrary paths.'
+}
+
 fn tool_defs_for(mode Mode) []provider.ToolDef {
-	return match mode {
+	mut defs := match mode {
 		.plan { tools.plan_tool_defs() }
 		.build { tools.all_tool_defs() }
 	}
+	if defs.len == 0 {
+		return [tools.read_skill_tool_def()]
+	}
+	return defs
 }
 
 pub struct TurnStep {
@@ -201,6 +214,14 @@ fn tool_result_failed(content string) bool {
 }
 
 pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
+	return a.run_turn_with_skills(user_input, mode, [])
+}
+
+pub fn (mut a Agent) run_turn_with_skills(user_input string, mode Mode, selected_skills []string) TurnResult {
+	return a.run_turn_with_registry(user_input, mode, selected_skills, skills.discover())
+}
+
+fn (mut a Agent) run_turn_with_registry(user_input string, mode Mode, selected_skills []string, registry skills.Registry) TurnResult {
 	started := time.now()
 	a.cancel.reset()
 	a.cfg.logger.info('turn start mode=${mode} chars=${user_input.len} history=${a.messages.len} max_steps=${a.cfg.max_steps}')
@@ -210,12 +231,12 @@ pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 	if a.messages.len == 0 {
 		a.messages << provider.ChatMessage{
 			role:    'system'
-			content: prompt_with_instructions(mode, a.instructions)
+			content: prompt_with_skills(mode, a.instructions, registry)
 		}
 	} else {
 		a.messages[0] = provider.ChatMessage{
 			role:    'system'
-			content: prompt_with_instructions(mode, a.instructions)
+			content: prompt_with_skills(mode, a.instructions, registry)
 		}
 	}
 	if user_input != '' {
@@ -226,6 +247,55 @@ pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 	}
 
 	mut steps := []TurnStep{}
+	for name in selected_skills {
+		if registry.find(name) == none {
+			continue
+		}
+		args := json2.encode({
+			'name': name
+		})
+		call := provider.ToolCall{
+			id:       'skill_${steps.len}_${name}'
+			typ:      'function'
+			function: provider.FunctionCall{
+				name:      'read_skill'
+				arguments: args
+			}
+		}
+		a.messages << provider.ChatMessage{
+			role:       'assistant'
+			tool_calls: [call]
+		}
+		content := registry.read(name, '') or { 'error: ${err.msg()}' }
+		result := if content.starts_with('error:') {
+			content
+		} else {
+			tools.truncate_skill_output(content)
+		}
+		a.messages << provider.ChatMessage{
+			role:         'tool'
+			content:      result
+			tool_call_id: call.id
+		}
+		steps << TurnStep{
+			tool:   'read_skill'
+			args:   args
+			result: result
+			failed: result.starts_with('error:')
+		}
+		a.emit(turn.TurnEvent{
+			kind: .tool_start
+			tool: 'read_skill'
+			args: args
+		})
+		a.emit(turn.TurnEvent{
+			kind:   .tool_result
+			tool:   'read_skill'
+			result: result
+			failed: result.starts_with('error:')
+		})
+	}
+
 	for step in 0 .. a.cfg.max_steps {
 		if a.cancel.is_cancelled() {
 			a.cfg.logger.info('cancel observed step=${step + 1}')

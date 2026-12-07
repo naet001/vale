@@ -209,21 +209,23 @@ fn test_truncate_output_caps_long_output() {
 	assert result.contains('output truncated')
 }
 
-fn test_all_tool_defs_lists_four_tools() {
+fn test_all_tool_defs_lists_skill_reader_and_project_tools() {
 	defs := all_tool_defs()
-	assert defs.len == 4
+	assert defs.len == 5
+	assert defs[1].function.name == 'read_skill'
 	mut names := []string{}
 	for def in defs {
 		names << def.function.name
 	}
-	assert names == ['read', 'write', 'edit', 'bash']
+	assert names == ['read', 'read_skill', 'write', 'edit', 'bash']
 }
 
-fn test_plan_tool_defs_offers_read_and_bash() {
+fn test_plan_tool_defs_offers_read_skill_and_bash() {
 	defs := plan_tool_defs()
-	assert defs.len == 2
+	assert defs.len == 3
 	assert defs[0].function.name == 'read'
-	assert defs[1].function.name == 'bash'
+	assert defs[1].function.name == 'read_skill'
+	assert defs[2].function.name == 'bash'
 }
 
 fn plan_tokens(command string) []string {

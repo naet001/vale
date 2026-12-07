@@ -1,8 +1,13 @@
 # Tools
 
-vale exposes four tools to the model. Each tool has a JSON schema in the
+vale exposes five tools to the model. Each tool has a JSON schema in the
 request, and each call is executed locally by `tools/tools.v`. Tool failures are not
 fatal: they are returned to the model as text beginning with `error:`.
+
+`read_skill` is available in both plan and build mode. It reads skills discovered
+from immediate subdirectories of `~/.agents/skills/`; supporting-file paths are
+relative to the named skill directory and cannot escape it. Its result is retained
+in model history, while the TUI displays only the tool call.
 
 Tool results are capped at **64 KiB**. Longer output is cut and followed by:
 
@@ -152,9 +157,10 @@ The schemas sent to the provider live next to the implementations:
 - `write_tool_def()`
 - `edit_tool_def()`
 - `bash_tool_def()`
+- `read_skill_tool_def()`
 - `all_tool_defs()`
 
 `tool_defs_for(mode)` selects which set is sent: `tools.plan_tool_defs()` returns
-`read` and `bash` in plan mode, and `tools.all_tool_defs()` returns all four in
-build mode. Keeping the schemas beside the code means adding a tool requires
-changing one file (plus its tests).
+`read`, `read_skill`, and `bash` in plan mode, and `tools.all_tool_defs()` returns
+all five in build mode. Keeping the schemas beside the code means adding a tool
+requires changing one file (plus its tests).

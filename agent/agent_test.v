@@ -3,6 +3,7 @@ module agent
 import config
 import os
 import provider
+import skills
 import time
 import turn
 
@@ -124,6 +125,39 @@ fn test_prompt_includes_project_instructions() {
 	assert !prompt_with_instructions(.plan, '').contains('<project-instructions>')
 }
 
+fn test_agent_preloads_explicit_skill_as_hidden_tool_history() {
+	root := os.join_path(os.temp_dir(), 'vale-agent-skills-${time.now().unix_nano()}')
+	dir := os.join_path(root, 'debugging')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	path := os.join_path(dir, 'SKILL.md')
+	os.write_file(path, 'Debug using logs first.') or { panic(err) }
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('done')]
+	}
+	mut a := make_agent(config.Config{ max_steps: 1 }, fake)
+	registry := skills.Registry{
+		root:   root
+		skills: [skills.Skill{
+			name: 'debugging'
+			path: path
+		}]
+	}
+	// Use the registry through the explicit selected-skill preloader helper.
+	result := a.run_turn_with_registry('fix issue', .build, ['debugging'], registry)
+	assert result.error == ''
+	assert a.messages[1].content == 'fix issue'
+	assert a.messages[2].role == 'assistant'
+	assert a.messages[2].tool_calls[0].function.name == 'read_skill'
+	assert a.messages[3].role == 'tool'
+	assert a.messages[3].content == 'Debug using logs first.'
+	assert result.steps.len == 1
+}
+
 fn test_agent_returns_plain_reply() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{
@@ -234,7 +268,7 @@ fn test_plan_mode_offers_read_and_bash() {
 
 	_ := a.run_turn('plan it', .plan)
 	assert state.tools.len == 1
-	assert state.tools[0] == ['read', 'bash']
+	assert state.tools[0] == ['read', 'read_skill', 'bash']
 }
 
 fn test_plan_mode_executes_read_only_bash() {
@@ -294,7 +328,7 @@ fn test_build_mode_offers_all_tools() {
 
 	_ := a.run_turn('build it', .build)
 	assert state.tools.len == 1
-	assert state.tools[0] == ['read', 'write', 'edit', 'bash']
+	assert state.tools[0] == ['read', 'read_skill', 'write', 'edit', 'bash']
 }
 
 fn test_plan_mode_refuses_write_even_if_model_requests_it() {

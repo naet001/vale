@@ -3,6 +3,7 @@
 vale has two modes. The current mode is shown in the header (`[PLAN]` or
 `[BUILD]`) and at the start of the bottom status line. It is switched with
 `Tab`. Terminals report Tab as `Ctrl+I`, so both spellings toggle the mode.
+Skills are available in either mode; see [skills](skills.md).
 Use `Alt+Tab` to cycle the reasoning effort; this does not change the mode.
 
 The mode affects two things: the system prompt sent to the model and the set of
@@ -13,7 +14,7 @@ unchanged when you switch.
 
 Plan mode is for inspection and planning. It is read-only.
 
-- The tools offered to the model are `read` and `bash`.
+- The tools offered to the model are `read`, `read_skill`, and `bash`. `read_skill` only reads skill files beneath `~/.agents/skills/` and does not weaken the mode's read-only restrictions.
 - `bash` in plan mode has no shell. vale splits the command into arguments and
   executes it directly, so pipes, redirects, separators, globs, and variable
   expansion do not work. Unquoted shell operators are rejected with a clear
@@ -23,7 +24,7 @@ Plan mode is for inspection and planning. It is read-only.
   and similar. Commands with write or exec paths in their arguments are blocked
   too, for example `find -delete`/`-exec`, `git checkout`, `sort -o`, `tree -o`,
   and `rg --pre`.
-- The system prompt tells the model to use `read` and the read-only `bash` to
+- The system prompt tells the model to use `read`, `read_skill`, and the read-only `bash` to
   inspect relevant files, identify requirements and constraints, check the plan
   against the architecture, and include suitable tests. It also says to state
   assumptions and blockers.
@@ -80,7 +81,7 @@ Switching does not reset anything:
   and results,
 - the next turn rewrites `messages[0]` with the system prompt for the new mode,
   including the `AGENTS.md` content loaded once from the startup working
-  directory, and offers that mode's tools.
+  directory and the current skill catalog, and offers that mode's tools.
 
 A turn that is already running keeps the mode it started with. If you press
 `Tab` while the spinner is active, the toggle applies to the next turn. Steering
@@ -101,11 +102,11 @@ also prints `running /init in build mode`. See [commands.md](commands.md).
 The prompts live in `system_prompt(mode)` in `agent/agent.v`. Both ask the model to
 reason privately and not expose its chain-of-thought.
 
-- **plan** — inspect relevant files with `read` and the read-only `bash`,
+- **plan** — inspect relevant files with `read`, `read_skill`, and the read-only `bash`,
   identify requirements, constraints, and edge cases, then check a short,
   ordered plan against the architecture. Include relevant files, decisions,
-  tests, assumptions, and blockers. Use only `read` and allowlisted read-only
-  commands; never write or edit files, use shell operators, or claim
+  tests, assumptions, and blockers. Use only `read`, `read_skill`, and
+  allowlisted read-only commands; never write or edit files, use shell operators, or claim
   implementation or tests.
 - **build** — inspect current behavior, define the smallest safe change, and
   implement it with available tools. Avoid unrelated changes; add tests when

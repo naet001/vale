@@ -19,9 +19,9 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
   `make fmt` (or `v fmt -w main.v ui.v logging config turn provider tools agent
-  render commands`) and `make test`.
+  render commands skills`) and `make test`.
 - `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
-  ./agent ./render ./commands`. The package list is explicit because `v test .`
+  ./agent ./render ./commands ./skills`. The package list is explicit because `v test .`
   recurses into the gitignored `bobatea/` dependency.
 - Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
   subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
