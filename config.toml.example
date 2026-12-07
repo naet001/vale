@@ -1,0 +1,15 @@
+# Copy to ${XDG_CONFIG_HOME:-$HOME/.config}/vale/config.toml and replace
+# the placeholder with your API key. Keep the real config private (chmod 600).
+# You can omit api_key and set VALE_API_KEY or OPENAI_API_KEY instead.
+api_key = "replace-with-your-api-key"
+model = "gpt-4o-mini"
+
+# OpenAI-compatible API root. Defaults to https://api.openai.com/v1.
+base_url = "https://api.openai.com/v1"
+
+# Optional settings (these are also the defaults).
+max_steps = 500
+log_level = "info" # off, error, warn, info, or debug
+# log_file = "~/.local/state/vale/vale.log"
+reasoning_effort = "medium"
+reasoning_effort_levels = ["low", "medium", "high"]
