@@ -1002,6 +1002,9 @@ fn (mut app App) finalize_stream_line() {
 }
 
 fn tool_label(tool string) string {
+	if tool == 'read_skill' {
+		return 'Skill'
+	}
 	if tool == '' {
 		return 'Tool'
 	}
@@ -1019,6 +1022,7 @@ fn tool_summary(tool string, args string) string {
 	parsed := json2.decode[map[string]string](args) or { return args }
 	return match tool {
 		'read', 'write', 'edit' { parsed['path'] or { '' } }
+		'read_skill' { parsed['name'] or { '' } }
 		'bash' { parsed['command'] or { '' } }
 		else { args }
 	}

@@ -381,6 +381,7 @@ fn test_format_tool_call_uses_primary_argument() {
 	assert format_tool_call('write', '{"path":"out.txt","content":"hello"}') == 'Write (out.txt)'
 	assert format_tool_call('edit', '{"path":"main.v","old_string":"a","new_string":"b"}') == 'Edit (main.v)'
 	assert format_tool_call('bash', '{"command":"git status --short"}') == 'Bash (git status --short)'
+	assert format_tool_call('read_skill', '{"name":"debugging"}') == 'Skill (debugging)'
 }
 
 fn test_format_tool_call_handles_missing_or_invalid_args() {
