@@ -59,9 +59,13 @@ long prompt, with an extra info line when plan mode was overridden.
 `/init` is idle-only. It is also a model turn, so it can take a while and needs
 a working provider.
 
-Vale does **not** load `AGENTS.md` into the model context on startup. That is
-deliberate for now: `/init` produces the file, but it has no effect on later
-turns yet.
+At startup, Vale reads the root `AGENTS.md` from its current working directory
+once and includes it in the system context for every turn. If the file is absent,
+Vale starts normally without extra project guidance; a read error is logged as a
+warning and also does not prevent startup. The instructions survive mode
+switches and `/new`, since those only rebuild the system message from the loaded
+startup content. After `/init` creates or updates `AGENTS.md`, restart Vale to
+load the new contents.
 
 ### `/help`
 

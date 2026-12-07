@@ -52,9 +52,13 @@ The TUI never performs HTTP work on its update thread.
    `bobatea.batch(turn_cmd, tick_cmd)`.
 2. bobatea runs the turn command on a background thread. It captures a mutable
    pointer to `AgentState`, the input text, and the mode at submission time.
-3. `Agent.run_turn(input, mode)`:
-   - resets the cancellation flag and writes the mode-specific system prompt
-     into `messages[0]` (creating it on the first turn),
+3. At startup, `agent.new_agent()` reads the root `AGENTS.md` from the current
+   working directory once. Missing files are ignored; read failures are logged
+   as warnings without stopping the TUI.
+4. `Agent.run_turn(input, mode)`:
+   - resets the cancellation flag and writes the mode-specific system prompt,
+     plus the loaded project instructions when present, into `messages[0]`
+     (creating it on the first turn),
    - appends the user message,
    - loops up to `VALE_MAX_STEPS` times:
      - returns early if the turn was cancelled,
@@ -69,11 +73,11 @@ The TUI never performs HTTP work on its update thread.
      - otherwise emits `tool_start`, executes each call, emits `tool_result`,
        and appends a `tool` message containing the result and the matching
        `tool_call_id`.
-4. Events are pushed into a bounded channel. A tick fires every 80 ms while
+5. Events are pushed into a bounded channel. A tick fires every 80 ms while
    busy; `App.handle_tick()` advances the spinner, drains the channel, and
    re-arms itself. `App.handle_reply()` drains once more before rendering any
    fallback data.
-5. When the turn command finishes it returns an `AgentReplyMsg`. bobatea
+6. When the turn command finishes it returns an `AgentReplyMsg`. bobatea
    delivers it to `App.update`; `handle_reply()` clears `busy` and appends the
    final text, tool steps, or error only if the stream did not already render
    them.
@@ -97,8 +101,9 @@ the `cancelled` result, which the UI renders as `turn cancelled`.
 ## Two kinds of history
 
 - **Agent history** (`Agent.messages`) is what the model sees. It includes the
-  system prompt, user messages, assistant tool calls, and tool results. It is
-  sent in full on every request, because the API is stateless.
+  system prompt (including startup-loaded `AGENTS.md` guidance when present),
+  user messages, assistant tool calls, and tool results. It is sent in full on
+  every request, because the API is stateless.
 - **UI transcript** (`App.transcript`) is what the user sees. It stores typed
   lines (`LineKind`) and is wrapped to the terminal width at draw time.
 

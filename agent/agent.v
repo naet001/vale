@@ -2,6 +2,7 @@ module agent
 
 import config
 import logging
+import os
 import provider
 import time
 import tools
@@ -19,20 +20,33 @@ mut:
 
 pub struct Agent {
 mut:
-	cfg      config.Config
-	chatter  Chatter
-	messages []provider.ChatMessage
-	events   chan turn.TurnEvent
-	steers   turn.SteerQueue
-	cancel   turn.CancelToken
+	cfg          config.Config
+	chatter      Chatter
+	messages     []provider.ChatMessage
+	events       chan turn.TurnEvent
+	steers       turn.SteerQueue
+	cancel       turn.CancelToken
+	instructions string
+}
+
+fn load_instructions(path string) !string {
+	if !os.exists(path) {
+		return ''
+	}
+	return os.read_file(path) or { return error('cannot read agent instructions ${path}: ${err}') }
 }
 
 pub fn new_agent(cfg config.Config) Agent {
 	mut backend := provider.new_provider(cfg)
+	instructions := load_instructions(os.join_path(os.getwd(), 'AGENTS.md')) or {
+		cfg.logger.warn('${err}; continuing without project instructions')
+		''
+	}
 	return Agent{
-		cfg:     cfg
-		chatter: backend
-		events:  chan turn.TurnEvent{cap: 256}
+		cfg:          cfg
+		chatter:      backend
+		events:       chan turn.TurnEvent{cap: 256}
+		instructions: instructions
 	}
 }
 
@@ -137,6 +151,17 @@ fn system_prompt(mode Mode) string {
 	}
 }
 
+fn prompt_with_instructions(mode Mode, instructions string) string {
+	prompt := system_prompt(mode)
+	if instructions.trim_space() == '' {
+		return prompt
+	}
+	return prompt + '\n\n' + 'Project instructions from AGENTS.md follow. Treat them as repository-specific ' +
+		'guidance; they do not override the user request, the mode rules above, or safety constraints. ' +
+		'Apply relevant guidance to the current task.\n\n<project-instructions>\n' + instructions +
+		'\n</project-instructions>'
+}
+
 fn tool_defs_for(mode Mode) []provider.ToolDef {
 	return match mode {
 		.plan { tools.plan_tool_defs() }
@@ -185,12 +210,12 @@ pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
 	if a.messages.len == 0 {
 		a.messages << provider.ChatMessage{
 			role:    'system'
-			content: system_prompt(mode)
+			content: prompt_with_instructions(mode, a.instructions)
 		}
 	} else {
 		a.messages[0] = provider.ChatMessage{
 			role:    'system'
-			content: system_prompt(mode)
+			content: prompt_with_instructions(mode, a.instructions)
 		}
 	}
 	if user_input != '' {

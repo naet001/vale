@@ -93,6 +93,37 @@ fn tool_reply(id string, name string, arguments string) provider.ChatMessage {
 	}
 }
 
+fn test_load_instructions_reads_existing_file() {
+	dir := agent_temp_dir('instructions')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'AGENTS.md')
+	os.write_file(path, 'Follow the project conventions.') or { panic(err) }
+
+	instructions := load_instructions(path) or { panic(err) }
+	assert instructions == 'Follow the project conventions.'
+}
+
+fn test_load_instructions_allows_missing_file() {
+	dir := agent_temp_dir('missing-instructions')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+
+	instructions := load_instructions(os.join_path(dir, 'AGENTS.md')) or { panic(err) }
+	assert instructions == ''
+}
+
+fn test_prompt_includes_project_instructions() {
+	instructions := 'Use the project test command.'
+	prompt := prompt_with_instructions(.build, instructions)
+	assert prompt.contains('BUILD mode')
+	assert prompt.contains('repository-specific guidance')
+	assert prompt.contains(instructions)
+	assert !prompt_with_instructions(.plan, '').contains('<project-instructions>')
+}
+
 fn test_agent_returns_plain_reply() {
 	mut state := &FakeState{}
 	mut fake := FakeChatter{
@@ -109,6 +140,7 @@ fn test_agent_returns_plain_reply() {
 	assert result.steps.len == 0
 	assert a.messages.len == 3
 	assert a.messages[0].role == 'system'
+	assert a.messages[0].content.contains('PLAN mode')
 	assert a.messages[1].role == 'user'
 	assert a.messages[2].role == 'assistant'
 }

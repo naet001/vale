@@ -78,8 +78,9 @@ Switching does not reset anything:
 - the visual transcript stays on screen,
 - `Agent.messages` keeps the full conversation, including earlier tool calls
   and results,
-- the next turn rewrites `messages[0]` with the system prompt for the new mode
-  and offers that mode's tools.
+- the next turn rewrites `messages[0]` with the system prompt for the new mode,
+  including the `AGENTS.md` content loaded once from the startup working
+  directory, and offers that mode's tools.
 
 A turn that is already running keeps the mode it started with. If you press
 `Tab` while the spinner is active, the toggle applies to the next turn. Steering
