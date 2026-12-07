@@ -180,11 +180,24 @@ See [commands.md](commands.md) for the user-facing behavior.
 - a status line with a spinner and the current activity while a turn runs, or
   the key help when idle.
 
-The transcript is wrapped by rune count, not by word, which keeps wrapping
-predictable for code output. Scrolling up freezes the viewport; scrolling back
-to the bottom re-enables auto-follow. `PgUp`/`PgDn` move ten lines and the mouse
-wheel moves three; both share `scroll_lines`. The cursor is positioned after all
-other drawing because bobatea flushes it without converting grid coordinates.
+Plain transcript lines are wrapped by rune count, not by word, which keeps
+wrapping predictable for code and tool output; markdown bodies are wrapped by
+display columns and break on word boundaries. Scrolling up freezes the viewport;
+scrolling back to the bottom re-enables auto-follow. `PgUp`/`PgDn` move ten lines
+and the mouse wheel moves three; both share `scroll_lines`. The cursor is
+positioned after all other drawing because bobatea flushes it without converting
+grid coordinates.
+
+Markdown tables are laid out to fit the body width. Column widths start from the
+widest rendered cell; when the table is too wide, the space above a minimum
+content width of eight columns is shared in proportion to each column's surplus,
+so short columns are not starved by a long one. Rows use box-drawing separators
+(`│`) with a `─┼─` rule under the header; markdown alignment markers are not
+printed, though left/center/right alignment still pads cell content. When even
+the minimum columns cannot fit, the table falls back to stacked bold
+`Label: value` records. Width is measured in display columns (East Asian wide
+characters and emoji count as two), matching bobatea's grid, so CJK cells stay
+aligned.
 
 Streaming text is appended to one assistant line until `text_end`; tool calls
 start a new line. Tool headers render a status icon followed by a capitalized

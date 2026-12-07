@@ -597,6 +597,20 @@ fn rune_visual_width(r rune) int {
 	return 1
 }
 
+// text_width returns the number of grid columns s occupies when written, which
+// is the sum of its runes' visual widths. It matches what write() lays down, so
+// callers that position separate draw_text calls can advance by the same width.
+pub fn text_width(s string) int {
+	mut width := 0
+	mut byte_i := 0
+	for byte_i < s.len {
+		r, rune_len := decode_rune_utf8(s, byte_i)
+		byte_i += rune_len
+		width += rune_visual_width(r)
+	}
+	return width
+}
+
 // decode_rune_utf8 reads the UTF-8 sequence starting at byte i, returning the
 // rune and how many bytes it occupied. It is the inverse of encode_rune_utf8,
 // and it exists so write() can walk a string's runes without the []rune that

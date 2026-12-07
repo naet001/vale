@@ -3,6 +3,7 @@ module main
 import agent
 import bobatea
 import config
+import render
 import shell
 import skills
 import time
@@ -1466,4 +1467,36 @@ fn test_shell_input_suppresses_the_skill_palette() {
 	app.input = '!echo @foo'.runes()
 	app.cursor = app.input.len
 	assert !app.palette_open()
+}
+
+fn test_render_text_width_matches_bobatea() {
+	samples := [
+		'abc',
+		'日本語',
+		'café',
+		'😀',
+		'👍🏽',
+		'│─┼',
+		'e' + rune(0x0301).str(),
+	]
+	for sample in samples {
+		assert render.text_width(sample) == bobatea.text_width(sample)
+	}
+}
+
+fn test_render_lines_table_stays_within_width() {
+	mut app := App{}
+	app.transcript << Line{
+		kind:     .assistant
+		text:     '| Name | Value |\n|---|---|\n| 日本語 | カタカナ |'
+		markdown: true
+		md_width: -1
+	}
+	for line in app.render_lines(40) {
+		mut width := render.text_width(line.text)
+		for run in line.runs {
+			width += render.text_width(run.text)
+		}
+		assert width <= 40
+	}
 }

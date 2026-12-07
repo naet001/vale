@@ -172,10 +172,10 @@ The suite is split by package:
 | `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation, shell context |
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
 | `shell/shell_test.v` | user shell execution, stderr merge, exit codes, truncation, timeout |
-| `ui_test.v` (root) | Input editing and layout, keys, command palette, shell input, tick/spinner, streaming rendering |
+| `ui_test.v` (root) | Input editing and layout, keys, command palette, shell input, tick/spinner, streaming rendering, table width bounds |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
 | `main_test.v` (root) | Quit key handling |
-| `render/render_test.v` | Markdown rendering and reflow |
+| `render/render_test.v` | Markdown rendering and reflow, table layout, narrow fallback, display width |
 | `commands/commands_test.v` | Command registry, fuzzy scoring/filtering, `/init` prompt |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network

@@ -1799,7 +1799,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 					ctx.clear_style()
 				}
 				ctx.reset_color()
-				x += run.text.runes().len
+				x += render.text_width(run.text)
 			}
 		} else {
 			ctx.set_color(if is_hovered {

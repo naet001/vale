@@ -127,22 +127,111 @@ fn test_render_raw_html() {
 	assert found
 }
 
+fn table_line_text(line MdLine) string {
+	return line.runs.map(it.text).join('')
+}
+
+fn test_text_width() {
+	assert text_width('abc') == 3
+	assert text_width('日本語') == 6
+	assert text_width('café') == 4
+	assert text_width('│─┼') == 3
+	assert text_width('😀') == 2
+	assert text_width('👍🏽') == 2
+	assert text_width('e' + rune(0x0301).str()) == 1
+}
+
 fn test_render_table() {
 	src := '| Left | Center | Right |\n|:--|:--:|--:|\n| A | B | C |'
 	lines := render_markdown(src, 40)
 	assert lines.len >= 3
-	// Check header row
-	assert lines[0].runs.len > 0
-	// Check separator row
-	mut found_sep := false
+	texts := lines.map(table_line_text(it))
+	// Header, then a box-drawing rule, then the body; no markdown colons.
+	assert texts[0].contains('Left')
+	assert texts[0].contains('│')
+	assert texts[1].contains('┼')
+	assert texts[1].contains('─')
+	assert !texts[1].contains(':')
+	assert texts[2].contains('A')
 	for line in lines {
-		for run in line.runs {
-			if run.style == .dim && run.text.contains('-') {
-				found_sep = true
-			}
+		assert text_width(table_line_text(line)) <= 40
+	}
+}
+
+fn test_render_table_alignment() {
+	src := '| Name | Score |\n|---|---:|\n| a | 7 |'
+	texts := render_markdown(src, 30).map(table_line_text(it))
+	mut found := false
+	for text in texts {
+		if text.contains('a') && text.contains('7') {
+			assert text.ends_with('7 ')
+			found = true
 		}
 	}
-	assert found_sep
+	assert found
+}
+
+fn test_render_table_wraps_cells_with_separators() {
+	src := '| Key | Value |\n|---|---|\n| alpha | a fairly long value that must wrap |'
+	lines := render_markdown(src, 30)
+	mut body_lines := 0
+	for line in lines {
+		text := table_line_text(line)
+		if text.contains('alpha') || text.contains('wrap') {
+			assert text.contains('│')
+			body_lines++
+		}
+	}
+	assert body_lines >= 2
+	for line in lines {
+		assert text_width(table_line_text(line)) <= 30
+	}
+}
+
+fn test_render_table_wide_chars_align() {
+	src := '| Name | Value |\n|---|---|\n| 日本語 | x |'
+	lines := render_markdown(src, 30)
+	assert text_width('日本語') == 6
+	for line in lines {
+		assert text_width(table_line_text(line)) <= 30
+	}
+	mut found := false
+	for line in lines {
+		if table_line_text(line).contains('日本語') {
+			found = true
+		}
+	}
+	assert found
+}
+
+fn test_render_table_ragged_rows() {
+	src := '| A | B |\n|---|---|\n| 1 | 2 | 3 |'
+	texts := render_markdown(src, 40).map(table_line_text(it))
+	mut found := false
+	for text in texts {
+		if text.contains('3') {
+			found = true
+		}
+	}
+	assert found
+}
+
+fn test_render_table_header_only() {
+	lines := render_markdown('| A | B |\n|---|---|', 40)
+	texts := lines.map(table_line_text(it))
+	assert texts.any(it.contains('A') && it.contains('B'))
+}
+
+fn test_render_table_stacked_when_narrow() {
+	src := '| Name | Description | Status |\n|---|---|---|\n| alpha | a long description | ok |'
+	lines := render_markdown(src, 16)
+	texts := lines.map(table_line_text(it))
+	assert !texts.any(it.contains('│'))
+	assert texts.any(it.contains('Name:'))
+	assert texts.any(it.contains('alpha'))
+	for line in lines {
+		assert text_width(table_line_text(line)) <= 16
+	}
 }
 
 fn test_render_code_block() {
@@ -199,15 +288,18 @@ fn test_render_thematic_break() {
 }
 
 fn test_resize_reflow() {
-	src := '| A | B |\n|---|---|\n| Long content here | More content |'
-	lines20 := render_markdown(src, 20)
+	src := '| Name | Description | Status |\n|---|---|---|\n| alpha | a long description | ok |'
+	lines16 := render_markdown(src, 16)
 	lines40 := render_markdown(src, 40)
-	// Different widths should produce different layouts (different number of lines)
-	for line in lines20 {
-		println('narrow=' + line.runs.map(it.text).join(''))
+	narrow := lines16.map(table_line_text(it))
+	wide := lines40.map(table_line_text(it))
+	// Narrow terminals fall back to stacked records; wider ones draw the grid.
+	assert !narrow.any(it.contains('│'))
+	assert wide.any(it.contains('│'))
+	for line in lines16 {
+		assert text_width(table_line_text(line)) <= 16
 	}
 	for line in lines40 {
-		println('wide=' + line.runs.map(it.text).join(''))
+		assert text_width(table_line_text(line)) <= 40
 	}
-	assert lines20.len != lines40.len
 }
