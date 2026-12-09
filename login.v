@@ -2,6 +2,7 @@ module main
 
 import agent
 import bobatea
+import commands
 import config
 import logging
 import provider
@@ -86,22 +87,26 @@ fn (mut f LoginField) move(delta int) {
 
 struct LoginState {
 mut:
-	active      bool
-	required    bool
-	mode        LoginMode
-	step        LoginStep
-	selection   int
-	field       int
-	form_name   LoginField
-	form_url    LoginField
-	form_key    LoginField
-	pending     config.ProviderConfig
-	models      []config.ProviderModel
-	favorites   []string
-	model_index int
-	fetch_id    int
-	fetching    bool
-	error       string
+	active         bool
+	required       bool
+	mode           LoginMode
+	step           LoginStep
+	selection      int
+	field          int
+	form_name      LoginField
+	form_url       LoginField
+	form_key       LoginField
+	pending        config.ProviderConfig
+	models         []config.ProviderModel
+	favorites      []string
+	model_index    int
+	model_filter   LoginField
+	searching      bool
+	saved_filter   string
+	saved_model_id string
+	fetch_id       int
+	fetching       bool
+	error          string
 }
 
 // LoginModelsMsg is delivered by the background model-list request.
@@ -134,6 +139,37 @@ fn sort_models_with_favorites(models []config.ProviderModel, favorites []string)
 	out << pinned
 	out << rest
 	return out
+}
+
+// filtered_models returns the models matching query by fuzzy subsequence on
+// id, best score first. Ties keep the input order (favorites first). An empty
+// query returns the input unchanged. The full list is never mutated, so a
+// filtered view cannot overwrite the stored models on choose/pin.
+fn filtered_models(models []config.ProviderModel, query string) []config.ProviderModel {
+	if query == '' {
+		return models
+	}
+	mut scored := []config.ProviderModel{}
+	mut scores := []int{}
+	for model in models {
+		if score := commands.fuzzy_score(query, model.id) {
+			scored << model
+			scores << score
+		}
+	}
+	for i in 1 .. scored.len {
+		mut j := i
+		for j > 0 && scores[j] > scores[j - 1] {
+			scored[j - 1], scored[j] = scored[j], scored[j - 1]
+			scores[j - 1], scores[j] = scores[j], scores[j - 1]
+			j--
+		}
+	}
+	return scored
+}
+
+fn (app &App) visible_models() []config.ProviderModel {
+	return filtered_models(app.login.models, app.login.model_filter.value())
 }
 
 fn model_index_of(models []config.ProviderModel, id string) int {
@@ -301,7 +337,7 @@ fn (mut app App) handle_login_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			return app.login_form_key(key_name, msg)
 		}
 		.models {
-			return app.login_models_key(key_name)
+			return app.login_models_key(key_name, msg)
 		}
 		.fetching {
 			return bobatea.no_cmd
@@ -611,35 +647,101 @@ fn (mut app App) handle_login_models(msg LoginModelsMsg) bobatea.Cmd {
 	return bobatea.no_cmd
 }
 
-fn (mut app App) login_models_key(key_name string) bobatea.Cmd {
-	if app.login.models.len == 0 {
-		return bobatea.no_cmd
-	}
+fn (mut app App) login_models_key(key_name string, msg bobatea.KeyMsg) bobatea.Cmd {
+	visible := app.visible_models()
 	if app.login.model_index < 0 {
 		app.login.model_index = 0
 	}
-	if app.login.model_index >= app.login.models.len {
-		app.login.model_index = app.login.models.len - 1
+	if visible.len == 0 {
+		app.login.model_index = 0
+	} else if app.login.model_index >= visible.len {
+		app.login.model_index = visible.len - 1
+	}
+	if app.login.searching {
+		match key_name {
+			'up' {
+				if app.login.model_index > 0 {
+					app.login.model_index--
+				}
+			}
+			'down' {
+				if visible.len > 0 && app.login.model_index < visible.len - 1 {
+					app.login.model_index++
+				}
+			}
+			'left' {
+				app.login.model_filter.move(-1)
+			}
+			'right' {
+				app.login.model_filter.move(1)
+			}
+			'home' {
+				app.login.model_filter.cursor = 0
+			}
+			'end' {
+				app.login.model_filter.cursor = app.login.model_filter.text.len
+			}
+			'backspace' {
+				app.login.model_filter.backspace()
+				app.login.model_index = 0
+			}
+			'delete' {
+				app.login.model_filter.delete()
+				app.login.model_index = 0
+			}
+			'enter' {
+				app.login.searching = false
+			}
+			'escape' {
+				app.login.searching = false
+				app.login.model_filter = new_login_field(app.login.saved_filter)
+				app.login.model_index = model_index_of(app.visible_models(), app.login.saved_model_id)
+			}
+			else {
+				if msg.k_type == .runes {
+					app.login.model_filter.insert(msg.runes)
+					app.login.model_index = 0
+				}
+			}
+		}
+		return bobatea.no_cmd
 	}
 	match key_name {
+		'/' {
+			app.login.saved_filter = app.login.model_filter.value()
+			if visible.len > 0 {
+				app.login.saved_model_id = visible[app.login.model_index].id
+			} else {
+				app.login.saved_model_id = ''
+			}
+			app.login.searching = true
+			app.login.model_filter.cursor = app.login.model_filter.text.len
+		}
 		'up' {
 			if app.login.model_index > 0 {
 				app.login.model_index--
 			}
 		}
 		'down' {
-			if app.login.model_index < app.login.models.len - 1 {
+			if visible.len > 0 && app.login.model_index < visible.len - 1 {
 				app.login.model_index++
 			}
 		}
 		'ctrl+p' {
-			app.login_toggle_favorite()
+			if visible.len > 0 {
+				app.login_toggle_favorite()
+			}
 		}
 		'enter' {
-			return app.login_choose_model()
+			if visible.len > 0 {
+				return app.login_choose_model()
+			}
 		}
 		'escape' {
-			if app.login.mode == .models {
+			if app.login.model_filter.text.len > 0 {
+				app.login.model_filter = LoginField{}
+				app.login.model_index = model_index_of(app.login.models, app.login.pending.model)
+			} else if app.login.mode == .models {
 				app.close_login()
 			} else {
 				app.login.step = .providers
@@ -648,6 +750,10 @@ fn (mut app App) login_models_key(key_name string) bobatea.Cmd {
 				app.login.models = []config.ProviderModel{}
 				app.login.favorites = []string{}
 				app.login.model_index = 0
+				app.login.model_filter = LoginField{}
+				app.login.searching = false
+				app.login.saved_filter = ''
+				app.login.saved_model_id = ''
 			}
 		}
 		else {}
@@ -656,10 +762,14 @@ fn (mut app App) login_models_key(key_name string) bobatea.Cmd {
 }
 
 fn (mut app App) login_toggle_favorite() {
-	if app.login.models.len == 0 {
+	visible := app.visible_models()
+	if visible.len == 0 {
 		return
 	}
-	id := app.login.models[app.login.model_index].id
+	if app.login.model_index < 0 || app.login.model_index >= visible.len {
+		return
+	}
+	id := visible[app.login.model_index].id
 	if id in app.login.favorites {
 		mut next := []string{}
 		for favorite in app.login.favorites {
@@ -672,7 +782,7 @@ fn (mut app App) login_toggle_favorite() {
 		app.login.favorites << id
 	}
 	app.login.models = sort_models_with_favorites(app.login.models, app.login.favorites)
-	app.login.model_index = model_index_of(app.login.models, id)
+	app.login.model_index = model_index_of(app.visible_models(), id)
 	if app.login.mode == .models {
 		mut p := app.login.pending
 		p.models = app.login.models
@@ -683,10 +793,14 @@ fn (mut app App) login_toggle_favorite() {
 }
 
 fn (mut app App) login_choose_model() bobatea.Cmd {
-	if app.login.models.len == 0 {
+	visible := app.visible_models()
+	if visible.len == 0 {
 		return bobatea.no_cmd
 	}
-	chosen := app.login.models[app.login.model_index]
+	if app.login.model_index < 0 || app.login.model_index >= visible.len {
+		app.login.model_index = 0
+	}
+	chosen := visible[app.login.model_index]
 	mut p := app.login.pending
 	p.model = chosen.id
 	p.models = app.login.models
@@ -795,10 +909,16 @@ fn (app &App) login_status() string {
 			'login · fetching models… · esc cancel'
 		}
 		.models {
-			if app.login.mode == .models {
-				'models · ↑/↓ select · ctrl+p pin · enter choose · esc close'
+			if app.login.searching {
+				'search · type to filter · ↑/↓ select · enter confirm · esc cancel'
+			} else if app.login.model_filter.text.len > 0 {
+				prefix := if app.login.mode == .models { 'models' } else { 'login' }
+				suffix := if app.login.mode == .models { 'esc clear' } else { 'esc clear filter' }
+				'${prefix} · /${app.login.model_filter.value()} · ↑/↓ select · ctrl+p pin · enter choose · ${suffix}'
+			} else if app.login.mode == .models {
+				'models · / filter · ↑/↓ select · ctrl+p pin · enter choose · esc close'
 			} else {
-				'login · ↑/↓ select · ctrl+p pin · enter choose · esc back'
+				'login · / filter · ↑/↓ select · ctrl+p pin · enter choose · esc back'
 			}
 		}
 	}
@@ -940,42 +1060,64 @@ fn (mut app App) draw_login_fetching(mut ctx bobatea.Context, width int, bottom 
 	}
 }
 
-fn (mut app App) draw_login_models(mut ctx bobatea.Context, width int, bottom int) {
+fn (mut app App) draw_login_models(mut ctx bobatea.Context, width int, bottom int) (int, int, bool) {
 	body_width := if width - 2 < 10 { 10 } else { width - 2 }
 	title := if app.login.mode == .models { 'Models' } else { 'Choose a model' }
 	ctx.set_color(login_title_color())
 	ctx.draw_text(1, 2, title)
 	ctx.reset_color()
 	ctx.set_color(login_dim_color())
-	ctx.draw_text(1, 3, clip_to_width('Provider: ${app.login.pending.name}', body_width))
+	mut header := 'Provider: ${app.login.pending.name}'
+	if app.login.searching || app.login.model_filter.text.len > 0 {
+		header = '${header} · /${app.login.model_filter.value()}'
+	}
+	ctx.draw_text(1, 3, clip_to_width(header, body_width))
 	ctx.reset_color()
-	if app.login.models.len == 0 {
+	visible := app.visible_models()
+	mut cursor_x := 0
+	mut has_cursor := false
+	if app.login.searching {
+		prefix_len := 1 + 'Provider: ${app.login.pending.name} · /'.runes().len
+		mut max_len := body_width - prefix_len
+		if max_len < 0 {
+			max_len = 0
+		}
+		_, rel := visible_login_text(app.login.model_filter.value(), app.login.model_filter.cursor, max_len)
+		cursor_x = prefix_len + rel
+		has_cursor = true
+	}
+	if visible.len == 0 {
 		ctx.set_color(login_error_color())
-		ctx.draw_text(1, 5, 'no models returned')
+		msg := if app.login.models.len == 0 {
+			'no models returned'
+		} else {
+			'no models match /${app.login.model_filter.value()}'
+		}
+		ctx.draw_text(1, 5, clip_to_width(msg, body_width))
 		ctx.reset_color()
-		return
+		return cursor_x, 3, has_cursor
 	}
 	if app.login.model_index < 0 {
 		app.login.model_index = 0
 	}
-	if app.login.model_index >= app.login.models.len {
-		app.login.model_index = app.login.models.len - 1
+	if app.login.model_index >= visible.len {
+		app.login.model_index = visible.len - 1
 	}
 	top := 5
 	rows := bottom - top - 1
 	if rows < 1 {
-		return
+		return cursor_x, 3, has_cursor
 	}
 	mut start := 0
-	if app.login.models.len > rows && app.login.model_index >= rows {
+	if visible.len > rows && app.login.model_index >= rows {
 		start = app.login.model_index - rows + 1
 	}
 	for i in 0 .. rows {
 		idx := start + i
-		if idx >= app.login.models.len {
+		if idx >= visible.len {
 			break
 		}
-		model := app.login.models[idx]
+		model := visible[idx]
 		star := if model.id in app.login.favorites { '★ ' } else { '  ' }
 		active := if model.id == app.login.pending.model { ' · active' } else { '' }
 		owner := if model.owned_by != '' { '   ${model.owned_by}' } else { '' }
@@ -987,6 +1129,7 @@ fn (mut app App) draw_login_models(mut ctx bobatea.Context, width int, bottom in
 		ctx.draw_text(1, bottom - 1, clip_to_width(app.login.error, body_width))
 		ctx.reset_color()
 	}
+	return cursor_x, 3, has_cursor
 }
 
 fn (mut app App) draw_login(mut ctx bobatea.Context, width int, height int) (int, int, bool) {
@@ -1004,8 +1147,7 @@ fn (mut app App) draw_login(mut ctx bobatea.Context, width int, height int) (int
 			return 0, 0, false
 		}
 		.models {
-			app.draw_login_models(mut ctx, width, bottom)
-			return 0, 0, false
+			return app.draw_login_models(mut ctx, width, bottom)
 		}
 	}
 }

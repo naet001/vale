@@ -5,6 +5,13 @@ import config
 import os
 import time
 
+fn login_rune_key(text string) bobatea.KeyMsg {
+	return bobatea.KeyMsg{
+		runes:  text.runes()
+		k_type: .runes
+	}
+}
+
 fn login_key(name string) bobatea.KeyMsg {
 	return bobatea.KeyMsg{
 		runes:  name.runes()
@@ -28,12 +35,12 @@ fn login_temp_dir(name string) string {
 
 fn login_provider() config.ProviderConfig {
 	return config.ProviderConfig{
-		name:     'work'
-		kind:     'chat_completions'
-		base_url: 'https://api.example/v1'
-		api_key:  'sk-test'
-		model:    'model-b'
-		models:   [
+		name:      'work'
+		kind:      'chat_completions'
+		base_url:  'https://api.example/v1'
+		api_key:   'sk-test'
+		model:     'model-b'
+		models:    [
 			config.ProviderModel{
 				id:       'model-a'
 				owned_by: 'example'
@@ -176,8 +183,8 @@ fn test_ctrl_p_toggles_favorite_without_changing_the_active_model() {
 	app.open_models_picker()
 	assert app.login.models[0].id == 'model-a'
 	assert app.login.model_index == 1 // model-b is active
-	app.login.model_index = 0         // model-a
-	app.login_models_key('ctrl+p')
+	app.login.model_index = 0 // model-a
+	app.login_models_key('ctrl+p', login_rune_key(''))
 	assert 'model-a' in app.login.favorites
 	assert app.login.models[0].id == 'model-a'
 	assert app.login.pending.model == 'model-b'
@@ -243,4 +250,91 @@ fn test_login_escape_returns_to_provider_list() {
 	app.handle_key(login_key('escape'))
 	assert app.login.active
 	assert app.login.step == .providers
+}
+
+fn test_filtered_models_fuzzy_and_empty() {
+	models := [
+		config.ProviderModel{ id: 'gpt-4o' },
+		config.ProviderModel{ id: 'gpt-4o-mini' },
+		config.ProviderModel{ id: 'claude-sonnet' },
+	]
+	assert filtered_models(models, '').len == 3
+	gpt := filtered_models(models, 'GPT4')
+	assert gpt.len == 2
+	assert gpt[0].id == 'gpt-4o'
+	assert filtered_models(models, 'zzz').len == 0
+}
+
+fn test_models_picker_slash_search_filters_and_esc_clears() {
+	mut app := login_app()
+	app.provider_store.upsert(login_provider())
+	app.provider_store.active = 'work'
+	app.open_models_picker()
+	assert app.login.model_index == 0 // favorites first: model-b
+	app.login_models_key('/', login_rune_key('/'))
+	assert app.login.searching
+	app.login_models_key('model-a', login_rune_key('model-a'))
+	visible := app.visible_models()
+	assert visible.len == 1 && visible[0].id == 'model-a'
+	assert app.login.model_index == 0
+	// Enter confirms search, keeps filter.
+	app.login_models_key('enter', login_key('enter'))
+	assert !app.login.searching
+	assert app.login.model_filter.value() == 'model-a'
+	// Esc with filter clears it without closing, selection back to active model.
+	app.login_models_key('escape', login_key('escape'))
+	assert app.login.active
+	assert app.login.model_filter.value() == ''
+	assert app.visible_models().len == 2
+}
+
+fn test_models_picker_search_esc_cancels_to_saved_filter() {
+	mut app := login_app()
+	app.provider_store.upsert(login_provider())
+	app.provider_store.active = 'work'
+	app.open_models_picker()
+	app.login_models_key('/', login_rune_key('/'))
+	app.login_models_key('model-a', login_rune_key('model-a'))
+	app.login_models_key('enter', login_key('enter'))
+	// Re-enter search and change filter, then cancel.
+	app.login_models_key('/', login_rune_key('/'))
+	app.login_models_key('backspace', login_key('backspace'))
+	assert app.login.model_filter.value() == 'model-'
+	app.login_models_key('escape', login_key('escape'))
+	assert !app.login.searching
+	assert app.login.model_filter.value() == 'model-a'
+	assert app.visible_models()[app.login.model_index].id == 'model-a'
+}
+
+fn test_models_picker_no_match_disables_choose_and_pin() {
+	mut app := login_app()
+	app.provider_store.upsert(login_provider())
+	app.provider_store.active = 'work'
+	app.open_models_picker()
+	app.login_models_key('/', login_rune_key('/'))
+	app.login_models_key('zzz', login_rune_key('zzz'))
+	assert app.visible_models().len == 0
+	app.login_models_key('enter', login_key('enter'))
+	assert app.login.active // confirming search does not choose
+	app.login_models_key('enter', login_key('enter'))
+	assert app.login.active // no match: choose is a no-op
+	app.login_choose_model()
+	assert app.login.active
+	app.login_toggle_favorite()
+	assert app.login.models.len == 2 // full list untouched
+}
+
+fn test_models_picker_filtered_choose_preserves_full_list() {
+	mut app := login_app()
+	app.provider_store.upsert(login_provider())
+	app.provider_store.active = 'work'
+	app.open_models_picker()
+	app.login_models_key('/', login_rune_key('/'))
+	app.login_models_key('model-a', login_rune_key('model-a'))
+	app.login_models_key('enter', login_key('enter'))
+	app.login_models_key('enter', login_key('enter'))
+	assert !app.login.active
+	assert app.cfg.model == 'model-a'
+	store := app.provider_store.find('work') or { panic('missing') }
+	assert store.models.len == 2
 }

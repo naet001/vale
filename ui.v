@@ -872,7 +872,7 @@ fn (mut app App) show_help() {
 		kind: .info
 		text: 'Commands\n' +
 			'  /login  Configure a provider and API key\n' +
-			'  /models Choose the active model; ctrl+p pins favorites\n' +
+			'  /models Choose the active model; / filters, ctrl+p pins favorites\n' +
 			'  /effort Choose a supported reasoning effort for this model\n' +
 			'  /new   Start a fresh conversation (clears context and history)\n' +
 			'  /init  Inspect the project and create or update AGENTS.md (build mode)\n' +

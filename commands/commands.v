@@ -21,7 +21,7 @@ pub fn all() []Command {
 		},
 		Command{
 			name:     'models'
-			summary:  'Choose the active model; ctrl+p pins favorites'
+			summary:  'Choose the active model; / filters, ctrl+p pins favorites'
 			usage:    '/models'
 			keywords: ['model', 'switch', 'pin', 'favorite', 'provider']
 		},
