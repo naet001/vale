@@ -6,13 +6,25 @@ import toml
 const providers_file_name = 'providers.toml'
 
 // ProviderModel is one entry fetched from an OpenAI-compatible /models
-// endpoint. The fields are a subset of the common response shape; unknown
-// fields are ignored by the decoder.
+// endpoint. Optional reasoning metadata is provider-specific; empty metadata
+// means the API did not report capabilities.
+pub struct ProviderReasoningMetadata {
+pub:
+	supported_efforts []string
+	default_effort    string
+	default_enabled   bool
+	mandatory         bool
+}
+
+// ProviderModel preserves optional provider-specific capability fields when
+// present. Empty reasoning metadata means capability support is unknown.
 pub struct ProviderModel {
 pub:
-	id       string
-	created  i64
-	owned_by string
+	id                   string
+	created              i64
+	owned_by             string
+	supported_parameters []string
+	reasoning            ProviderReasoningMetadata
 }
 
 // ProviderConfig is one saved provider. kind distinguishes the login flow that
@@ -47,6 +59,22 @@ pub fn providers_path() string {
 	return os.join_path(home, '.config', config_dir_name, providers_file_name)
 }
 
+pub fn normalize_reasoning_metadata(metadata ProviderReasoningMetadata) ProviderReasoningMetadata {
+	mut efforts := []string{}
+	for effort in metadata.supported_efforts {
+		value := effort.trim_space()
+		if value != '' && value !in efforts {
+			efforts << value
+		}
+	}
+	return ProviderReasoningMetadata{
+		supported_efforts: efforts
+		default_effort:    metadata.default_effort.trim_space()
+		default_enabled:   metadata.default_enabled
+		mandatory:         metadata.mandatory
+	}
+}
+
 fn normalize_provider_models(models []ProviderModel) []ProviderModel {
 	mut out := []ProviderModel{}
 	mut seen := map[string]bool{}
@@ -57,9 +85,11 @@ fn normalize_provider_models(models []ProviderModel) []ProviderModel {
 		}
 		seen[id] = true
 		out << ProviderModel{
-			id:       id
-			created:  model.created
-			owned_by: model.owned_by.trim_space()
+			id:                   id
+			created:              model.created
+			owned_by:             model.owned_by.trim_space()
+			supported_parameters: model.supported_parameters.clone()
+			reasoning:            normalize_reasoning_metadata(model.reasoning)
 		}
 	}
 	return out
@@ -158,17 +188,93 @@ pub fn (mut store ProviderStore) upsert(provider ProviderConfig) {
 // Explicit environment and config values win because they are already present
 // when this runs.
 pub fn (mut cfg Config) fill_from_provider(store ProviderStore) {
-	if cfg.has_credentials() {
-		return
+	if !cfg.has_credentials() {
+		provider := store.find(store.active) or { return }
+		if cfg.api_key == '' {
+			cfg.api_key = provider.api_key.trim_space()
+		}
+		if cfg.model == '' {
+			cfg.model = provider.model.trim_space()
+		}
+		if cfg.base_url == default_base_url && provider.base_url != '' {
+			cfg.base_url = provider.base_url.trim_space().trim_right('/')
+		}
 	}
-	provider := store.find(store.active) or { return }
-	if cfg.api_key == '' {
-		cfg.api_key = provider.api_key.trim_space()
+	if provider := store.find(store.active) {
+		if model := provider_model(provider, cfg.model) {
+			cfg.apply_model_reasoning_metadata(model)
+		} else {
+			cfg.reasoning_metadata_known = false
+			cfg.reasoning_supported = false
+			cfg.reasoning_default_effort = ''
+			cfg.reasoning_default_enabled = false
+			cfg.reasoning_mandatory = false
+			if cfg.reasoning_effort_levels_configured {
+				cfg.reasoning_effort_levels = cfg.configured_reasoning_effort_levels.clone()
+			} else if cfg.reasoning_effort_explicit && cfg.reasoning_effort != '' {
+				cfg.reasoning_effort_levels = [cfg.reasoning_effort]
+			} else {
+				cfg.reasoning_effort_levels = []string{}
+				cfg.reasoning_effort = ''
+				if cfg.effort != unsafe { nil } {
+					cfg.effort.set('')
+				}
+			}
+		}
 	}
-	if cfg.model == '' {
-		cfg.model = provider.model.trim_space()
+}
+
+pub fn provider_model(provider ProviderConfig, model_id string) ?ProviderModel {
+	for model in provider.models {
+		if model.id == model_id {
+			return model
+		}
 	}
-	if cfg.base_url == default_base_url && provider.base_url != '' {
-		cfg.base_url = provider.base_url.trim_space().trim_right('/')
+	return none
+}
+
+// apply_model_reasoning_metadata uses provider-reported capabilities when
+// available and explicitly configured levels otherwise. It never invents a
+// generic effort list for an unknown model.
+pub fn (mut cfg Config) apply_model_reasoning_metadata(model ProviderModel) {
+	metadata := model.reasoning
+	cfg.reasoning_supported = 'reasoning' in model.supported_parameters || metadata.supported_efforts.len > 0
+		|| metadata.default_effort != '' || metadata.default_enabled || metadata.mandatory
+	cfg.reasoning_metadata_known = model.supported_parameters.len > 0 || metadata.supported_efforts.len > 0
+		|| metadata.default_effort != '' || metadata.default_enabled || metadata.mandatory
+	cfg.reasoning_default_effort = metadata.default_effort.trim_space()
+	cfg.reasoning_default_enabled = metadata.default_enabled
+	cfg.reasoning_mandatory = metadata.mandatory
+
+	if cfg.reasoning_metadata_known && !cfg.reasoning_supported {
+		cfg.reasoning_effort_levels = []string{}
+	} else if metadata.supported_efforts.len > 0 {
+		cfg.reasoning_effort_levels = normalize_reasoning_metadata(metadata).supported_efforts
+	} else if cfg.reasoning_effort_levels_configured {
+		cfg.reasoning_effort_levels = cfg.configured_reasoning_effort_levels.clone()
+	} else if cfg.reasoning_supported && cfg.reasoning_default_effort != '' {
+		cfg.reasoning_effort_levels = [cfg.reasoning_default_effort]
+	} else if cfg.reasoning_effort_explicit && cfg.reasoning_effort != '' {
+		cfg.reasoning_effort_levels = [cfg.reasoning_effort]
+	} else {
+		cfg.reasoning_effort_levels = []string{}
+	}
+
+	current := if cfg.effort == unsafe { nil } { cfg.reasoning_effort } else { cfg.effort.get() }
+	mut selected := ''
+	if cfg.reasoning_effort_explicit && current in cfg.reasoning_effort_levels {
+		selected = current
+	} else if cfg.reasoning_default_enabled && cfg.reasoning_supported {
+		if cfg.reasoning_default_effort in cfg.reasoning_effort_levels {
+			selected = cfg.reasoning_default_effort
+		} else if cfg.reasoning_effort_levels.len > 0 {
+			selected = cfg.reasoning_effort_levels[0]
+		}
+	}
+	cfg.reasoning_effort = selected
+	if cfg.effort == unsafe { nil } {
+		cfg.effort = new_effort_selection(selected)
+	} else {
+		cfg.effort.set(selected)
 	}
 }

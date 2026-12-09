@@ -29,6 +29,20 @@ fn test_tool_read_missing_file_is_an_error_result() {
 	assert result.content.starts_with('error:')
 }
 
+fn test_read_reference_uses_the_read_tool_policy() {
+	dir := temp_test_dir('read-ref')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'note.txt')
+	os.write_file(path, 'reference contents') or { panic(err) }
+
+	result := read_reference(path)
+	assert result.name == 'read'
+	assert result.content == 'reference contents'
+	assert read_reference(os.join_path(dir, 'missing.txt')).content.starts_with('error:')
+}
+
 fn test_tool_write_creates_parent_directories() {
 	dir := temp_test_dir('write')
 	defer {

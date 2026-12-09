@@ -22,6 +22,7 @@ model asks.
 | `render/` | Markdown-to-styled-runs renderer, independent of bobatea |
 | `commands/` | Slash-command registry, fuzzy matcher, and `/init` prompt |
 | `shell/` | User-run `!` / `!!` command execution, timeout, stdin isolation, output cap |
+| `files/` | Git-aware project file discovery and safe relative-path resolution for `@` mentions |
 | `*_test.v` | Unit tests, colocated with the package they cover |
 
 ## Startup
@@ -56,11 +57,13 @@ The TUI never performs HTTP work on its update thread.
 3. At startup, `agent.new_agent()` reads the root `AGENTS.md` from the current
    working directory once. Missing files are ignored; read failures are logged
    as warnings without stopping the TUI.
-4. `Agent.run_turn(input, mode)`:
+4. `Agent.run_turn_with_refs(input, mode, skills, files)`:
    - resets the cancellation flag and writes the mode-specific system prompt,
      plus the loaded project instructions when present, into `messages[0]`
      (creating it on the first turn),
    - appends the user message,
+   - preloads each resolved `@file` as a synthetic `read` tool call/result and
+     each selected `@skill` as a synthetic `read_skill` call/result,
    - loops up to `VALE_MAX_STEPS` times:
      - returns early if the turn was cancelled,
      - drains the steering queue into `messages` as `user` messages,
@@ -92,9 +95,10 @@ scrolling, mode toggling, and `Enter` remain live while `busy` is true:
   a turn is running.
 - `Ctrl+C` with an empty input sets the shared `CancelToken`.
 - `Tab` changes the mode for the next turn only.
-- `Alt+Tab` cycles the configured reasoning effort. The shared selection is read
-  when each model request starts, so a change during a turn applies to its next
-  request. Vale saves the selection in the config file.
+- `/effort` (or the command palette) selects a reasoning effort supported by the
+  current model. The shared selection is read when each model request starts, so
+  a change during a turn applies to its next request. Vale saves the selection in
+  the config file.
 
 Cancellation is cooperative. The turn checks the token between stream chunks,
 before requests, and before and after each tool. A tool that is already running
@@ -159,7 +163,13 @@ and execution.
   `/new` is refused while a turn or user shell command is running; `/init` is
   refused while a turn is running.
 - Input starting with `!` is a user shell command, not a slash command. The `@`
-  skill palette is suppressed for that input. See [shell.md](shell.md).
+  mention palette is suppressed for that input. See [shell.md](shell.md).
+- Typing `@` opens the combined file/skill mention palette. The `files/` package
+  builds the index in a background command and resolves relative paths below
+  the startup directory. On submit, the UI passes resolved files and selected
+  skills to the agent, which preloads each as a synthetic `read` or `read_skill`
+  tool call before the first request. See [mentions.md](mentions.md) and
+  [skills.md](skills.md).
 - `/init` dispatches a turn with `App.turn_mode = .build` even from plan mode,
   while `App.mode` (the header) stays unchanged. The status line shows
   `turn_mode` while busy. The transcript shows a compact `/init` line and the

@@ -158,6 +158,77 @@ fn test_agent_preloads_explicit_skill_as_hidden_tool_history() {
 	assert result.steps.len == 1
 }
 
+fn test_agent_preloads_file_references_as_read_tool_history() {
+	dir := agent_temp_dir('file-refs')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'notes.v')
+	os.write_file(path, 'file contents') or { panic(err) }
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('done')]
+	}
+	mut a := make_agent(config.Config{ max_steps: 1 }, fake)
+
+	result := a.run_turn_with_refs('summarize @notes.v', .build, [], [path, path])
+	assert result.error == ''
+	assert a.messages[1].content == 'summarize @notes.v'
+	assert a.messages[2].role == 'assistant'
+	assert a.messages[2].tool_calls[0].function.name == 'read'
+	assert a.messages[2].tool_calls[0].function.arguments.contains(path)
+	assert a.messages[3].role == 'tool'
+	assert a.messages[3].content == 'file contents'
+	assert result.steps.len == 1
+	assert result.steps[0].tool == 'read'
+}
+
+fn test_agent_turns_missing_file_reference_into_error_tool_result() {
+	dir := agent_temp_dir('file-refs-missing')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'missing.v')
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('done')]
+	}
+	mut a := make_agent(config.Config{ max_steps: 1 }, fake)
+
+	result := a.run_turn_with_refs('read @missing.v', .build, [], [path])
+	assert result.error == ''
+	assert a.messages[3].content.starts_with('error:')
+	assert result.steps.len == 1
+	assert result.steps[0].failed
+}
+
+fn test_agent_caps_file_references_per_turn() {
+	dir := agent_temp_dir('file-refs-cap')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	mut paths := []string{}
+	for i in 0 .. max_file_references + 2 {
+		paths << os.join_path(dir, 'missing_${i}.v')
+	}
+	mut state := &FakeState{}
+	mut fake := FakeChatter{
+		state:   state
+		replies: [text_reply('done')]
+	}
+	mut a := make_agent(config.Config{ max_steps: 1 }, fake)
+
+	result := a.run_turn_with_refs('read them', .build, [], paths)
+	assert result.error == ''
+	assert result.steps.len == max_file_references
+	for step in result.steps {
+		assert step.tool == 'read'
+		assert step.failed
+	}
+}
+
 fn test_shell_context_message_includes_command_output_and_status() {
 	text := shell_context_message('ls -la', 'a.txt', 0, false)
 	assert text.contains('$ ls -la')

@@ -74,7 +74,7 @@ fn test_config_requires_a_model() {
 	assert false, 'expected load_config to fail without a model'
 }
 
-fn test_config_defaults_reasoning_effort_and_cycles() {
+fn test_config_defaults_reasoning_effort_unknown_without_configured_levels() {
 	clear_config_env()
 	os.setenv('VALE_API_KEY', 'sk-test', true)
 	os.setenv('VALE_MODEL', 'test-model', true)
@@ -86,8 +86,9 @@ fn test_config_defaults_reasoning_effort_and_cycles() {
 		assert false, err.msg()
 		return
 	}
-	assert cfg.reasoning_effort == 'medium'
-	assert cfg.reasoning_effort_levels == ['low', 'medium', 'high']
+	assert cfg.reasoning_effort == ''
+	assert cfg.reasoning_effort_levels.len == 0
+	assert !cfg.reasoning_effort_levels_configured
 }
 
 fn test_config_normalizes_effort_list_and_uses_env_effort() {

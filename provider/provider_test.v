@@ -97,6 +97,11 @@ fn test_encode_chat_request_includes_tools() {
 		},
 	], tools, false, 'high')
 	assert effort_body.contains('"reasoning_effort":"high"')
+	without_effort := encode_chat_request_with_effort('test-model', [ChatMessage{
+		role:    'user'
+		content: 'hi'
+	}], tools, false, '')
+	assert !without_effort.contains('"reasoning_effort"')
 }
 
 fn test_encode_stream_chat_request_asks_for_streaming() {
@@ -339,6 +344,20 @@ fn test_decode_models_body_reads_openai_shape() {
 	assert models[0].id == 'gpt-4o'
 	assert models[0].created == 123
 	assert models[0].owned_by == 'openai'
+}
+
+fn test_decode_models_body_preserves_openrouter_reasoning_metadata() {
+	body := '{"data":[{"id":"provider/reasoning-model","supported_parameters":["reasoning","tools"],"reasoning":{"supported_efforts":["high","medium","low","medium"],"default_effort":"medium","default_enabled":true,"mandatory":false}}]}'
+	models := decode_models_body(body) or {
+		assert false, err.msg()
+		return
+	}
+	assert models.len == 1
+	assert models[0].supported_parameters == ['reasoning', 'tools']
+	assert models[0].reasoning.supported_efforts == ['high', 'medium', 'low']
+	assert models[0].reasoning.default_effort == 'medium'
+	assert models[0].reasoning.default_enabled
+	assert !models[0].reasoning.mandatory
 }
 
 fn test_decode_models_body_reads_models_fallback() {

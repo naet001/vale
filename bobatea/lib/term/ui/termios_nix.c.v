@@ -105,8 +105,9 @@ fn (mut ctx Context) termios_setup() ! {
 		print('\x1b[?1003h\x1b[?1006h')
 		flush_stdout()
 	}
-	// enable focus tracking
-	print('\x1b[?1004h')
+	// enable focus tracking and request modified-key reports so Shift+Enter
+	// remains distinct from a plain Enter on supporting terminals.
+	print('\x1b[?1004h\x1b[>1u')
 	flush_stdout()
 	if ctx.cfg.use_alternate_buffer {
 		// switch to the alternate buffer
@@ -217,7 +218,7 @@ fn termios_reset() {
 	mut startup := termios_at_startup
 	termios.tcsetattr(C.STDIN_FILENO, C.TCSAFLUSH, mut startup)
 	c := ctx_ptr
-	print('\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[?25h')
+	print('\x1b[?1003l\x1b[?1006l\x1b[?1004l\x1b[<u\x1b[?25h')
 	flush_stdout()
 	if unsafe { c != 0 } && c.cfg.use_alternate_buffer {
 		print('\x1b[?1049l')
@@ -573,6 +574,23 @@ fn event_from_reported_key(codepoint int, raw string, modifiers Modifiers, event
 	}
 }
 
+fn parse_kitty_key_sequence(single string, buf string) &Event {
+	if buf.len < 2 || buf[0] != `[` || buf[buf.len - 1] != `u` {
+		return unsafe { nil }
+	}
+	parts := buf[1..buf.len - 1].split(';')
+	if parts.len > 2 || parts[0].len == 0 {
+		return unsafe { nil }
+	}
+	codepoint := parts[0].split(':')[0].int()
+	mut modifiers := unsafe { Modifiers(0) }
+	mut event_type := EventType.key_down
+	if parts.len == 2 {
+		modifiers, event_type = parse_key_report_param(parts[1])
+	}
+	return event_from_reported_key(codepoint, single, modifiers, event_type, '')
+}
+
 fn parse_modify_other_keys_sequence(single string, buf string) &Event {
 	if buf.len < 7 || buf[0] != `[` || buf[buf.len - 1] != `~` {
 		return unsafe { nil }
@@ -814,6 +832,11 @@ fn escape_sequence(buf_ string) (&Event, int) {
 	// ----------------------------
 	//   Special key combinations
 	// ----------------------------
+
+	kitty_event := parse_kitty_key_sequence(single, buf)
+	if unsafe { kitty_event != nil } {
+		return kitty_event, end
+	}
 
 	e2 := parse_modify_other_keys_sequence(single, buf)
 	if unsafe { e2 != nil } {

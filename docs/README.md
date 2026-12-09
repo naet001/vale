@@ -15,6 +15,8 @@ environment variables. Diagnostics can be written to a file for debugging.
 | --- | --- |
 | [architecture.md](architecture.md) | Components, the turn loop, logging, and how the TUI runs a turn |
 | [commands.md](commands.md) | The slash-command palette, `/new`, `/init`, and `/help` |
+| [mentions.md](mentions.md) | The unified `@` palette for project files and skills |
+| [skills.md](skills.md) | Skill discovery, `@skill-name`, and `read_skill` |
 | [shell.md](shell.md) | User-run `!` and `!!` shell commands and context injection |
 | [tools.md](tools.md) | Tool behavior, schemas, limits, and failure handling |
 | [modes.md](modes.md) | Plan/build modes and the read-only guarantee |
@@ -39,5 +41,7 @@ environment variables. Diagnostics can be written to a file for debugging.
    prompt; the UI owns execution.
 9. `shell/` runs user-typed `!` / `!!` commands and caps their output; the UI
    decides whether the result enters model context.
+10. `files/` discovers project files for the `@` mention palette and validates
+    referenced paths; the agent preloads their contents.
 
 Read [architecture.md](architecture.md) next.

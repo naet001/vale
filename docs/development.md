@@ -154,7 +154,7 @@ source patch to this Vale repository; it belongs in the V checkout.
 
 ```sh
 make fmt
-make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands
+make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files
 ```
 
 The package list is explicit: `.` would recurse into the `bobatea/` dependency
@@ -172,7 +172,8 @@ The suite is split by package:
 | `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation, shell context |
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
 | `shell/shell_test.v` | user shell execution, stderr merge, exit codes, truncation, timeout |
-| `ui_test.v` (root) | Input editing and layout, keys, command palette, shell input, tick/spinner, streaming rendering, table width bounds |
+| `files/files_test.v` | git index parsing, fallback walk ignores, path resolution and escape rejection |
+| `ui_test.v` (root) | Input editing and layout, keys, command/mention palettes, shell input, tick/spinner, streaming rendering, table width bounds |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
 | `main_test.v` (root) | Quit key handling |
 | `render/render_test.v` | Markdown rendering and reflow, table layout, narrow fallback, display width |
@@ -216,12 +217,12 @@ after the tool result is sent. A buffered non-SSE JSON response also works
 through the fallback path, so an existing mock server can stay as it is.
 
 With the app running in tmux, `send-keys` checks the interaction keys: `Enter`
-sends, `C-o` inserts a newline, `PageUp`/`PageDown` scroll, `C-c` clears a draft
-or cancels a running turn, and `C-d` quits when the input is empty. The mouse
-wheel can be injected as an SGR sequence, for example `\x1b[<65;10;5M` for one
-notch down and `\x1b[<64;10;5M` for one notch up. `Alt+Enter`
-is often indistinguishable from a bare Escape at the terminal level, which is
-why `Ctrl+O` is the documented newline key.
+sends, `Shift+Enter` inserts a newline when the terminal reports the modifier,
+`PageUp`/`PageDown` scroll, `C-c` clears a draft or cancels a running turn, and
+`C-d` quits when the input is empty. `Alt+Enter` remains a fallback where the
+terminal reports it distinctly; some terminals treat it as a bare Escape. The
+mouse wheel can be injected as an SGR sequence, for example `\x1b[<65;10;5M`
+for one notch down and `\x1b[<64;10;5M` for one notch up.
 
 The command palette is easy to check the same way. Type `/`, then letters to
 filter (`/nw` leaves `new`), `Down` to change the highlight, `Tab` to complete,
@@ -289,6 +290,8 @@ The API key and Authorization header are never logged. Use
 ├── turn/           shared turn events, cancellation, steering
 ├── render/         markdown renderer (no bobatea dependency)
 ├── commands/       command registry, fuzzy matcher, /init prompt
+├── shell/          user-run !/!! command execution
+├── files/          project file discovery and @ path resolution
 ├── bobatea/        tracked TUI dependency source
 ├── docs/           documentation
 ├── v.mod           module metadata

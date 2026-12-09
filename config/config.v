@@ -9,25 +9,31 @@ import toml
 
 pub const default_base_url = 'https://api.openai.com/v1'
 const default_max_steps = 500
-pub const default_reasoning_effort = 'medium'
-const default_reasoning_effort_levels = ['low', 'medium', 'high']
 const config_dir_name = 'vale'
 const config_file_name = 'config.toml'
 
 pub struct Config {
 pub mut:
-	api_key                  string
-	base_url                 string
-	model                    string
-	max_steps                int
-	log_level                string
-	log_file                 string
-	logger                   logging.Logger
-	reasoning_effort         string
-	reasoning_effort_levels  []string
-	reasoning_effort_warning string
-	config_path              string
-	effort                   &EffortSelection = unsafe { nil }
+	api_key                            string
+	base_url                           string
+	model                              string
+	max_steps                          int
+	log_level                          string
+	log_file                           string
+	logger                             logging.Logger
+	reasoning_effort                   string
+	reasoning_effort_levels            []string
+	configured_reasoning_effort_levels []string
+	reasoning_effort_warning           string
+	reasoning_effort_levels_configured bool
+	reasoning_default_effort           string
+	reasoning_default_enabled          bool
+	reasoning_supported                bool
+	reasoning_mandatory                bool
+	reasoning_metadata_known           bool
+	reasoning_effort_explicit          bool
+	config_path                        string
+	effort                             &EffortSelection = unsafe { nil }
 }
 
 @[heap]
@@ -51,7 +57,7 @@ pub fn new_effort_selection(current string) &EffortSelection {
 
 pub fn (e &EffortSelection) get() string {
 	if e == unsafe { nil } {
-		return default_reasoning_effort
+		return ''
 	}
 	e.mu.lock()
 	defer {
@@ -282,40 +288,40 @@ fn load_base_config(path string) !Config {
 		log_file = file.log_file.trim_space()
 	}
 
-	levels := if file.reasoning_effort_levels_configured {
-		normalize_effort_levels(file.reasoning_effort_levels)
-	} else {
-		default_reasoning_effort_levels.clone()
-	}
-	if levels.len == 0 {
+	levels := normalize_effort_levels(file.reasoning_effort_levels)
+	if file.reasoning_effort_levels_configured && levels.len == 0 {
 		return error('reasoning_effort_levels in ${path} must contain at least one non-empty value')
 	}
-	mut effort := default_reasoning_effort
-	if os.getenv('VALE_REASONING_EFFORT').trim_space() != '' {
-		effort = os.getenv('VALE_REASONING_EFFORT').trim_space()
-	}
+	mut effort := os.getenv('VALE_REASONING_EFFORT').trim_space()
 	if file.reasoning_effort_override && file.reasoning_effort.trim_space() != '' {
 		effort = file.reasoning_effort.trim_space()
-	} else if os.getenv('VALE_REASONING_EFFORT').trim_space() == '' && file.reasoning_effort.trim_space() != '' {
+	} else if effort == '' && file.reasoning_effort.trim_space() != '' {
 		effort = file.reasoning_effort.trim_space()
 	}
+	mut effort_explicit := effort != ''
 	mut effort_warning := ''
-	if effort !in levels {
+	if levels.len > 0 && effort != '' && effort !in levels {
 		effort_warning = 'reasoning effort `${effort}` is not in configured levels; using `${levels[0]}`'
+		effort = levels[0]
+		effort_explicit = false
+	} else if effort == '' && levels.len > 0 {
 		effort = levels[0]
 	}
 
 	return Config{
-		api_key:                  api_key
-		base_url:                 base_url
-		model:                    model
-		max_steps:                max_steps
-		log_level:                log_level
-		log_file:                 log_file
-		reasoning_effort:         effort
-		reasoning_effort_levels:  levels
-		reasoning_effort_warning: effort_warning
-		config_path:              path
-		effort:                   new_effort_selection(effort)
+		api_key:                            api_key
+		base_url:                           base_url
+		model:                              model
+		max_steps:                          max_steps
+		log_level:                          log_level
+		log_file:                           log_file
+		reasoning_effort:                   effort
+		reasoning_effort_levels:            levels
+		configured_reasoning_effort_levels: levels.clone()
+		reasoning_effort_warning:           effort_warning
+		reasoning_effort_levels_configured: file.reasoning_effort_levels_configured
+		reasoning_effort_explicit:          effort_explicit
+		config_path:                        path
+		effort:                             new_effort_selection(effort)
 	}
 }

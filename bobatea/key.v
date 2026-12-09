@@ -75,7 +75,13 @@ fn is_modifier_key(code tui.KeyCode) bool {
 fn resolve_key_msg(e Event) KeyMsg {
 	// if modifiers is either ctrl or shift then the only character rep field we want to pay attention to
 	// is `code`.
-	prefix := if e.modifiers.has(.ctrl) { 'ctrl+' } else { '' }
+	prefix := if e.modifiers.has(.ctrl) {
+		'ctrl+'
+	} else if e.modifiers.has(.shift) && e.code == .enter {
+		'shift+'
+	} else {
+		''
+	}
 	is_special := special_keycodes.contains(e.code)
 
 	// Special case: Handle TMUX forwarded Ctrl+w + h/j/k/l combinations
@@ -95,7 +101,12 @@ fn resolve_key_msg(e Event) KeyMsg {
 	return KeyMsg{
 		alt:    e.modifiers.has(.alt)
 		runes:  '${prefix}${code_to_str(e.code, e.utf8, is_special)}'.runes()
-		k_type: if is_special || e.modifiers.has(.alt | .ctrl) { .special } else { .runes }
+		k_type: if is_special || e.modifiers.has(.alt | .ctrl)
+			|| (e.modifiers.has(.shift) && e.code == .enter) {
+			.special
+		} else {
+			.runes
+		}
 	}
 }
 

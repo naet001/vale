@@ -3,6 +3,7 @@ module main
 import agent
 import bobatea
 import config
+import os
 import render
 import shell
 import skills
@@ -50,14 +51,89 @@ fn test_skill_references_select_exact_skills_and_ignore_unknown_names() {
 	assert selected == ['debugging', 'git']
 }
 
-fn test_skill_palette_query_tracks_token_at_cursor() {
+fn test_mention_palette_query_tracks_token_at_cursor() {
 	mut app := App{
 		input:  'fix @de now'.runes()
 		cursor: 7
 	}
-	assert app.skill_palette_query() or { '' } == 'de'
+	assert app.mention_palette_query() or { '' } == 'de'
 	app.cursor = 5
-	assert app.skill_palette_query() or { '' } == ''
+	assert app.mention_palette_query() or { '' } == ''
+}
+
+fn test_mention_palette_ranks_files_and_completes_paths() {
+	mut app := App{
+		input:        '@agent/agent'.runes()
+		cursor:       12
+		palette_kind: 'mention'
+		file_index:   ['agent/agent.v', 'AGENTS.md']
+	}
+	matches := app.mention_palette_matches()
+	assert matches.len > 0
+	assert matches[0].kind == .file
+	assert matches[0].value == 'agent/agent.v'
+	app.complete_palette()
+	assert app.input.string() == '@agent/agent.v'
+}
+
+fn test_mention_palette_lists_files_before_skills_on_empty_query() {
+	app := App{
+		input:      '@'.runes()
+		cursor:     1
+		file_index: ['main.v']
+	}
+	matches := app.mention_palette_matches()
+	assert matches.len >= 2
+	assert matches[0].kind == .file
+	assert matches[0].value == 'main.v'
+	last := matches[matches.len - 1]
+	assert last.kind == .skill
+}
+
+fn test_mention_completion_quotes_paths_with_spaces() {
+	mut app := App{
+		input:        '@my'.runes()
+		cursor:       3
+		palette_kind: 'mention'
+		file_index:   ['docs/my notes.md']
+	}
+	app.complete_palette()
+	assert app.input.string() == '@"docs/my notes.md"'
+}
+
+fn test_file_references_resolve_paths_and_ignore_skills_email_and_escapes() {
+	root := os.join_path(os.temp_dir(), 'vale-ui-refs-${time.now().unix_nano()}')
+	os.mkdir_all(os.join_path(root, 'docs')) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'a.v'), 'a') or { panic(err) }
+	os.write_file(os.join_path(root, 'docs', 'b.md'), 'b') or { panic(err) }
+	os.write_file(os.join_path(root, 'my notes.txt'), 'notes') or { panic(err) }
+	registry := skills.Registry{
+		skills: [skills.Skill{
+			name: 'debugging'
+		}]
+	}
+
+	selected := file_references_from('@a.v @docs/b.md, @missing @debugging foo@bar.com @"my notes.txt" @../secret',
+		registry, root)
+	assert selected == ['a.v', 'docs/b.md', 'my notes.txt']
+}
+
+fn test_file_reference_skill_name_takes_precedence_over_file() {
+	root := os.join_path(os.temp_dir(), 'vale-ui-ref-skill-${time.now().unix_nano()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'debugging'), 'file') or { panic(err) }
+	registry := skills.Registry{
+		skills: [skills.Skill{
+			name: 'debugging'
+		}]
+	}
+	assert file_references_from('@debugging', registry, root).len == 0
 }
 
 fn test_tab_toggles_mode() {
@@ -69,11 +145,12 @@ fn test_tab_toggles_mode() {
 	assert app.mode == .build
 }
 
-fn test_alt_tab_cycles_effort_without_changing_mode() {
+fn test_alt_tab_does_not_change_mode_or_effort() {
 	mut app := App{
 		cfg: config.Config{
 			reasoning_effort:        'medium'
 			reasoning_effort_levels: ['low', 'medium', 'high']
+			effort:                  config.new_effort_selection('medium')
 		}
 	}
 	app.handle_key(bobatea.KeyMsg{
@@ -81,17 +158,8 @@ fn test_alt_tab_cycles_effort_without_changing_mode() {
 		runes:  'tab'.runes()
 		k_type: .special
 	})
-	assert app.cfg.effort.get() == 'high'
+	assert app.cfg.effort.get() == 'medium'
 	assert app.mode == .build
-	app.handle_key(bobatea.KeyMsg{
-		alt:    true
-		runes:  'tab'.runes()
-		k_type: .special
-	})
-	assert app.cfg.effort.get() == 'low'
-	app.handle_key(key('tab'))
-	assert app.mode == .plan
-	assert app.cfg.effort.get() == 'low'
 }
 
 fn test_ctrl_i_toggles_mode_like_tab() {
@@ -208,13 +276,33 @@ fn test_enter_while_busy_queues_a_steer() {
 	assert app.state.agent.has_steers()
 }
 
-fn test_ctrl_o_inserts_a_newline() {
+fn test_shift_enter_inserts_a_newline() {
+	mut app := App{}
+	app.handle_key(typed('one'))
+	app.handle_key(key('shift+enter'))
+	app.handle_key(typed('two'))
+	assert app.input.string() == 'one\ntwo'
+	assert app.cursor == 7
+}
+
+fn test_shift_enter_inserts_a_newline_while_busy() {
+	mut app := make_app()
+	app.busy = true
+	app.handle_key(typed('one'))
+	app.handle_key(key('shift+enter'))
+	app.handle_key(typed('two'))
+	assert app.input.string() == 'one\ntwo'
+	assert app.cursor == 7
+	assert !app.state.agent.has_steers()
+}
+
+fn test_ctrl_o_no_longer_inserts_a_newline() {
 	mut app := App{}
 	app.handle_key(typed('one'))
 	app.handle_key(key('ctrl+o'))
 	app.handle_key(typed('two'))
-	assert app.input.string() == 'one\ntwo'
-	assert app.cursor == 7
+	assert app.input.string() == 'onetwo'
+	assert app.cursor == 6
 }
 
 fn test_alt_enter_also_inserts_a_newline_when_reported() {
@@ -1129,7 +1217,7 @@ fn test_slash_opens_the_command_palette() {
 	mut app := make_app()
 	app.handle_key(typed('/'))
 	assert app.palette_open()
-	assert palette_names(app) == ['login', 'models', 'new', 'init', 'help']
+	assert palette_names(app) == ['login', 'models', 'effort', 'new', 'init', 'help']
 	assert selected_command(app) == 'login'
 }
 
@@ -1148,11 +1236,11 @@ fn test_palette_arrow_keys_move_the_selection() {
 	app.handle_key(key('down'))
 	assert selected_command(app) == 'models'
 	app.handle_key(key('down'))
-	assert selected_command(app) == 'new'
+	assert selected_command(app) == 'effort'
 	app.handle_key(key('down'))
-	assert selected_command(app) == 'init'
-	app.handle_key(key('up'))
 	assert selected_command(app) == 'new'
+	app.handle_key(key('up'))
+	assert selected_command(app) == 'effort'
 }
 
 fn test_palette_tab_completes_the_selected_command() {
@@ -1290,7 +1378,7 @@ fn test_newline_closes_the_palette() {
 	mut app := make_app()
 	app.handle_key(typed('/n'))
 	assert app.palette_open()
-	app.handle_key(key('ctrl+o'))
+	app.handle_key(key('shift+enter'))
 	assert !app.palette_open()
 }
 
@@ -1462,7 +1550,7 @@ fn test_new_is_refused_while_a_shell_command_runs() {
 	assert app.transcript[app.transcript.len - 1].text.contains('shell command is running')
 }
 
-fn test_shell_input_suppresses_the_skill_palette() {
+fn test_shell_input_suppresses_the_mention_palette() {
 	mut app := make_app()
 	app.input = '!echo @foo'.runes()
 	app.cursor = app.input.len

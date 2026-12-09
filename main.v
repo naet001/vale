@@ -37,7 +37,7 @@ fn main() {
 		}
 		app.transcript << Line{
 			kind: .info
-			text: 'vale — coding agent. Type / for commands, ! for shell; Tab switches plan/build; Alt+Tab cycles reasoning effort.'
+			text: 'vale — coding agent. Type / for commands, ! for shell; Tab switches plan/build; /effort selects a supported reasoning effort.'
 		}
 	} else {
 		app.transcript << Line{

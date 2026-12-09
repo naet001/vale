@@ -9,7 +9,7 @@ fn names(cmds []Command) []string {
 }
 
 fn test_all_lists_the_commands() {
-	assert names(all()) == ['login', 'models', 'new', 'init', 'help']
+	assert names(all()) == ['login', 'models', 'effort', 'new', 'init', 'help']
 }
 
 fn test_find_returns_a_command_or_none() {
@@ -17,6 +17,7 @@ fn test_find_returns_a_command_or_none() {
 	assert found.name == 'new'
 	assert find('login') != none
 	assert find('models') != none
+	assert find('effort') != none
 	if _ := find('missing') {
 		assert false
 	}
@@ -44,7 +45,7 @@ fn test_fuzzy_score_prefers_prefix_and_compact_matches() {
 }
 
 fn test_filter_empty_query_returns_registry_order() {
-	assert names(filter('')) == ['login', 'models', 'new', 'init', 'help']
+	assert names(filter('')) == ['login', 'models', 'effort', 'new', 'init', 'help']
 }
 
 fn test_filter_prefers_direct_name_matches() {

@@ -73,6 +73,13 @@ pub fn truncate_skill_output(content string) string {
 	return truncate_output(content)
 }
 
+// read_reference reads a file selected through an @ mention. Validation of the
+// path belongs to the caller; this only applies the same read and truncation
+// policy as the read tool.
+pub fn read_reference(path string) ToolResult {
+	return tool_read(path)
+}
+
 fn truncate_output(s string) string {
 	if s.len <= tool_output_limit {
 		return s

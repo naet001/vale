@@ -15,6 +15,8 @@ pub enum Mode {
 	build
 }
 
+const max_file_references = 10
+
 interface Chatter {
 mut:
 	chat(messages []provider.ChatMessage, tools []provider.ToolDef, events chan turn.TurnEvent, cancel &turn.CancelToken) !provider.ChatMessage
@@ -248,15 +250,65 @@ fn tool_result_failed(content string) bool {
 	return content.starts_with('error:') || content.starts_with('exit code ')
 }
 
+// preload_tool records a tool call the user requested through an @ reference.
+// It mirrors a normal assistant tool call so the model sees structured context
+// and the TUI can render the same tool row.
+fn (mut a Agent) preload_tool(mut steps []TurnStep, id string, tool string, args string, result string) {
+	call := provider.ToolCall{
+		id:       id
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      tool
+			arguments: args
+		}
+	}
+	a.messages << provider.ChatMessage{
+		role:       'assistant'
+		tool_calls: [call]
+	}
+	failed := result.starts_with('error:')
+	a.messages << provider.ChatMessage{
+		role:         'tool'
+		content:      result
+		tool_call_id: call.id
+	}
+	steps << TurnStep{
+		tool:   tool
+		args:   args
+		result: result
+		failed: failed
+	}
+	a.emit(turn.TurnEvent{
+		kind: .tool_start
+		tool: tool
+		args: args
+	})
+	a.emit(turn.TurnEvent{
+		kind:   .tool_result
+		tool:   tool
+		result: result
+		failed: failed
+	})
+}
+
 pub fn (mut a Agent) run_turn(user_input string, mode Mode) TurnResult {
-	return a.run_turn_with_skills(user_input, mode, [])
+	return a.run_turn_with_refs(user_input, mode, [], [])
 }
 
 pub fn (mut a Agent) run_turn_with_skills(user_input string, mode Mode, selected_skills []string) TurnResult {
-	return a.run_turn_with_registry(user_input, mode, selected_skills, skills.discover())
+	return a.run_turn_with_refs(user_input, mode, selected_skills, [])
+}
+
+pub fn (mut a Agent) run_turn_with_refs(user_input string, mode Mode, selected_skills []string, selected_files []string) TurnResult {
+	return a.run_turn_with_registry_refs(user_input, mode, selected_skills, selected_files,
+		skills.discover())
 }
 
 fn (mut a Agent) run_turn_with_registry(user_input string, mode Mode, selected_skills []string, registry skills.Registry) TurnResult {
+	return a.run_turn_with_registry_refs(user_input, mode, selected_skills, [], registry)
+}
+
+fn (mut a Agent) run_turn_with_registry_refs(user_input string, mode Mode, selected_skills []string, selected_files []string, registry skills.Registry) TurnResult {
 	started := time.now()
 	a.cancel.reset()
 	a.cfg.logger.info('turn start mode=${mode} chars=${user_input.len} history=${a.messages.len} max_steps=${a.cfg.max_steps}')
@@ -292,6 +344,24 @@ fn (mut a Agent) run_turn_with_registry(user_input string, mode Mode, selected_s
 	}
 
 	mut steps := []TurnStep{}
+	mut seen_files := map[string]bool{}
+	mut file_count := 0
+	for path in selected_files {
+		if file_count >= max_file_references {
+			a.cfg.logger.warn('file reference limit reached limit=${max_file_references}')
+			break
+		}
+		if path == '' || seen_files[path] {
+			continue
+		}
+		seen_files[path] = true
+		args := json2.encode({
+			'path': path
+		})
+		result := tools.read_reference(path)
+		a.preload_tool(mut steps, 'file_${steps.len}', 'read', args, result.content)
+		file_count++
+	}
 	for name in selected_skills {
 		if registry.find(name) == none {
 			continue
@@ -299,46 +369,13 @@ fn (mut a Agent) run_turn_with_registry(user_input string, mode Mode, selected_s
 		args := json2.encode({
 			'name': name
 		})
-		call := provider.ToolCall{
-			id:       'skill_${steps.len}_${name}'
-			typ:      'function'
-			function: provider.FunctionCall{
-				name:      'read_skill'
-				arguments: args
-			}
-		}
-		a.messages << provider.ChatMessage{
-			role:       'assistant'
-			tool_calls: [call]
-		}
 		content := registry.read(name, '') or { 'error: ${err.msg()}' }
 		result := if content.starts_with('error:') {
 			content
 		} else {
 			tools.truncate_skill_output(content)
 		}
-		a.messages << provider.ChatMessage{
-			role:         'tool'
-			content:      result
-			tool_call_id: call.id
-		}
-		steps << TurnStep{
-			tool:   'read_skill'
-			args:   args
-			result: result
-			failed: result.starts_with('error:')
-		}
-		a.emit(turn.TurnEvent{
-			kind: .tool_start
-			tool: 'read_skill'
-			args: args
-		})
-		a.emit(turn.TurnEvent{
-			kind:   .tool_result
-			tool:   'read_skill'
-			result: result
-			failed: result.starts_with('error:')
-		})
+		a.preload_tool(mut steps, 'skill_${steps.len}_${name}', 'read_skill', args, result)
 	}
 
 	for step in 0 .. a.cfg.max_steps {

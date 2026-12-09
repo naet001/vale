@@ -113,9 +113,11 @@ fn normalize_models(models []config.ProviderModel) ![]config.ProviderModel {
 		}
 		seen[id] = true
 		out << config.ProviderModel{
-			id:       id
-			created:  model.created
-			owned_by: model.owned_by.trim_space()
+			id:                   id
+			created:              model.created
+			owned_by:             model.owned_by.trim_space()
+			supported_parameters: model.supported_parameters.clone()
+			reasoning:            config.normalize_reasoning_metadata(model.reasoning)
 		}
 	}
 	if out.len == 0 {
@@ -170,7 +172,7 @@ struct ChatRequest {
 	messages         []ChatMessage
 	tools            []ToolDef @[omitempty]
 	stream           bool      @[omitempty]
-	reasoning_effort string
+	reasoning_effort string    @[omitempty]
 }
 
 pub struct ChatMessage {
@@ -304,11 +306,11 @@ struct StreamFunction {
 }
 
 fn encode_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_effort(model, messages, tools, false, config.default_reasoning_effort)
+	return encode_chat_request_with_effort(model, messages, tools, false, '')
 }
 
 fn encode_stream_chat_request(model string, messages []ChatMessage, tools []ToolDef) string {
-	return encode_chat_request_with_effort(model, messages, tools, true, config.default_reasoning_effort)
+	return encode_chat_request_with_effort(model, messages, tools, true, '')
 }
 
 fn encode_chat_request_with_effort(model string, messages []ChatMessage, tools []ToolDef, stream bool, effort string) string {
@@ -573,7 +575,7 @@ pub fn (mut p Provider) chat(messages []ChatMessage, tools []ToolDef, events cha
 
 fn (mut p Provider) chat_once(messages []ChatMessage, tools []ToolDef, events chan turn.TurnEvent, cancel &turn.CancelToken) !ProviderAttempt {
 	started := time.now()
-	effort := p.effort.get()
+	effort := if p.effort == unsafe { nil } { '' } else { p.effort.get() }
 	body := encode_chat_request_with_effort(p.model, messages, tools, true, effort)
 	p.logger.info('provider chat_once start model=${p.model} reasoning_effort=${effort} messages=${messages.len} tools=${tool_names(tools)} body_chars=${body.len} base_url=${p.base_url}')
 	mut req := http.new_request(.post, '${p.base_url}/chat/completions', body)

@@ -731,6 +731,23 @@ fn (mut app App) activate_provider(p config.ProviderConfig) {
 	app.cfg.base_url = p.base_url
 	app.cfg.api_key = p.api_key
 	app.cfg.model = p.model
+	if model := config.provider_model(p, p.model) {
+		app.cfg.apply_model_reasoning_metadata(model)
+	} else {
+		app.cfg.reasoning_metadata_known = false
+		app.cfg.reasoning_supported = false
+		app.cfg.reasoning_default_effort = ''
+		app.cfg.reasoning_default_enabled = false
+		app.cfg.reasoning_mandatory = false
+		app.cfg.reasoning_effort_levels = app.cfg.configured_reasoning_effort_levels.clone()
+		if !app.cfg.reasoning_effort_levels_configured && !app.cfg.reasoning_effort_explicit {
+			app.cfg.reasoning_effort_levels = []string{}
+			app.cfg.reasoning_effort = ''
+			if app.cfg.effort != unsafe { nil } {
+				app.cfg.effort.set('')
+			}
+		}
+	}
 	if app.cfg.config_path != '' {
 		config.save_active_connection(app.cfg.config_path, p.base_url, p.api_key, p.model) or {
 			warning := 'could not save config: ${err.msg()}'

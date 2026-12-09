@@ -4,8 +4,10 @@ import agent
 import bobatea
 import commands
 import config
+import files
 import json2
 import logging
+import os
 import render
 import shell
 import skills
@@ -65,6 +67,8 @@ const expanded_tool_output_cap = 2000
 const palette_max_rows = 8
 // Column where the command summary starts in the palette.
 const palette_label_width = 14
+// Refresh the project file index at most this often when @ is opened again.
+const file_index_ttl_ms = 2000
 
 pub enum LineKind {
 	user
@@ -103,10 +107,17 @@ pub mut:
 	agent agent.Agent
 }
 
-struct SkillMatch {
-	skill skills.Skill
-	score int
-	rank  int
+enum MentionKind {
+	file
+	skill
+}
+
+struct MentionMatch {
+	kind        MentionKind
+	value       string
+	description string
+	score       int
+	rank        int
 }
 
 pub struct App {
@@ -120,10 +131,15 @@ pub mut:
 mut:
 	mode                  agent.Mode = .build
 	turn_mode             agent.Mode = .build
+	effort_picker         bool
 	input                 []rune
 	cursor                int
 	palette_index         int
 	palette_kind          string
+	file_index            []string
+	files_loading         bool
+	files_loaded          bool
+	files_last_ms         i64
 	busy                  bool
 	shell_running         bool
 	shell_id              int
@@ -163,6 +179,10 @@ struct ShellReplyMsg {
 
 struct TickMsg {}
 
+struct FileIndexMsg {
+	paths []string
+}
+
 fn tick_cmd() bobatea.Cmd {
 	return bobatea.tick(tick_interval, tick_message)
 }
@@ -182,11 +202,17 @@ pub fn (mut app App) init() bobatea.Cmd {
 pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	mut cmd := bobatea.no_cmd
 	if msg is bobatea.KeyMsg {
+		was_mention := app.mention_palette_query() != none
 		cmd = app.handle_key(msg)
+		if !app.login.active && !was_mention && app.mention_palette_query() != none {
+			cmd = bobatea.batch(cmd, app.refresh_files_cmd())
+		}
 	} else if msg is AgentReplyMsg {
 		cmd = app.handle_reply(msg)
 	} else if msg is ShellReplyMsg {
 		cmd = app.handle_shell_reply(msg)
+	} else if msg is FileIndexMsg {
+		cmd = app.handle_file_index(msg)
 	} else if msg is LoginModelsMsg {
 		cmd = app.handle_login_models(msg)
 	} else if msg is bobatea.MouseMsg {
@@ -198,37 +224,23 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 }
 
 fn current_reasoning_effort(cfg config.Config) string {
-	if cfg.effort != unsafe { nil } {
-		return cfg.effort.get()
-	}
-	if cfg.reasoning_effort != '' {
-		return cfg.reasoning_effort
-	}
-	return config.default_reasoning_effort
+	effort := if cfg.effort != unsafe { nil } { cfg.effort.get() } else { cfg.reasoning_effort }
+	return if effort == '' { 'unknown' } else { effort }
 }
 
-fn (mut app App) cycle_reasoning_effort() {
-	if app.cfg.reasoning_effort_levels.len == 0 {
+fn (mut app App) select_reasoning_effort(effort string) {
+	if effort !in app.cfg.reasoning_effort_levels {
 		return
 	}
-	current := if app.cfg.effort == unsafe { nil } {
-		app.cfg.reasoning_effort
-	} else {
-		app.cfg.effort.get()
-	}
-	mut index := app.cfg.reasoning_effort_levels.index(current)
-	if index < 0 {
-		index = 0
-	}
-	next := app.cfg.reasoning_effort_levels[(index + 1) % app.cfg.reasoning_effort_levels.len]
 	if app.cfg.effort == unsafe { nil } {
-		app.cfg.effort = config.new_effort_selection(next)
+		app.cfg.effort = config.new_effort_selection(effort)
 	} else {
-		app.cfg.effort.set(next)
+		app.cfg.effort.set(effort)
 	}
-	app.cfg.reasoning_effort = next
-	app.cfg.logger.info('reasoning effort changed to ${next}')
-	config.save_reasoning_effort(app.cfg.config_path, next) or {
+	app.cfg.reasoning_effort = effort
+	app.cfg.reasoning_effort_explicit = true
+	app.cfg.logger.info('reasoning effort changed to ${effort}')
+	config.save_reasoning_effort(app.cfg.config_path, effort) or {
 		warning := 'Could not save reasoning effort: ${err.msg()}'
 		app.cfg.logger.warn(warning)
 		app.transcript << Line{
@@ -238,20 +250,40 @@ fn (mut app App) cycle_reasoning_effort() {
 	}
 }
 
+fn (app &App) reasoning_effort_options() []string {
+	return app.cfg.reasoning_effort_levels.clone()
+}
+
+fn (mut app App) open_effort_picker() {
+	app.clear_input()
+	app.effort_picker = true
+	app.palette_index = 0
+	for i, effort in app.reasoning_effort_options() {
+		if effort == current_reasoning_effort(app.cfg) {
+			app.palette_index = i
+			break
+		}
+	}
+}
+
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
-	mut key_name := msg.string()
-	key_name = if msg.alt && key_name == 'tab' { 'alt+tab' } else { key_name }
+	key_name := msg.string()
 	if app.login.active {
 		return app.handle_login_key(msg)
+	}
+	if msg.alt && key_name == 'tab' {
+		return bobatea.no_cmd
 	}
 	// The command palette owns the arrow keys and Tab while it is open so the
 	// user can pick a command without moving the input cursor or switching modes.
 	if key_name == 'up' || key_name == 'down' {
 		if app.palette_open() {
-			app.palette_kind = app.active_palette_kind()
 			app.move_palette(if key_name == 'up' { -1 } else { 1 })
 			return bobatea.no_cmd
 		}
+	}
+	if app.effort_picker {
+		return app.handle_effort_picker_key(key_name)
 	}
 	if (key_name == 'tab' || key_name == 'ctrl+i') && app.palette_open() {
 		app.palette_kind = app.active_palette_kind()
@@ -259,10 +291,6 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 		return bobatea.no_cmd
 	}
 	match key_name {
-		'alt+tab' {
-			app.cycle_reasoning_effort()
-			return bobatea.no_cmd
-		}
 		'ctrl+d' {
 			if app.input.len == 0 {
 				app.cfg.logger.info('ui quit')
@@ -311,7 +339,7 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	// Editing stays live while a turn runs, so the user can type a steer or a
 	// follow-up without waiting for the model to finish.
 	match key_name {
-		'ctrl+o', 'alt+enter' {
+		'shift+enter', 'alt+enter' {
 			app.insert_runes([`\n`])
 		}
 		'enter' {
@@ -368,7 +396,7 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 }
 
 fn (mut app App) insert_runes(runes []rune) {
-	was_skill_palette := app.skill_palette_query() != none
+	was_mention_palette := app.mention_palette_query() != none
 	mut next := []rune{cap: app.input.len + runes.len}
 	next << app.input[..app.cursor]
 	next << runes
@@ -376,7 +404,7 @@ fn (mut app App) insert_runes(runes []rune) {
 	app.input = next
 	app.cursor += runes.len
 	app.palette_index = 0
-	if was_skill_palette && app.skill_palette_query() == none {
+	if was_mention_palette && app.mention_palette_query() == none {
 		app.palette_kind = ''
 	}
 }
@@ -386,6 +414,35 @@ fn (mut app App) clear_input() {
 	app.cursor = 0
 	app.palette_index = 0
 	app.palette_kind = ''
+}
+
+// refresh_files_cmd loads the project file index in the background. The @
+// palette keeps working with skills while the index is being built, and the TTL
+// avoids spawning a git process every time the palette is reopened.
+fn (mut app App) refresh_files_cmd() bobatea.Cmd {
+	if app.files_loading {
+		return bobatea.no_cmd
+	}
+	now := time.now().unix_milli()
+	if app.files_loaded && now - app.files_last_ms < file_index_ttl_ms {
+		return bobatea.no_cmd
+	}
+	app.files_loading = true
+	return bobatea.cmd_fn(fn () bobatea.Msg {
+		return FileIndexMsg{
+			paths: files.discover(os.getwd())
+		}
+	})
+}
+
+fn (mut app App) handle_file_index(msg FileIndexMsg) bobatea.Cmd {
+	app.files_loading = false
+	app.files_loaded = true
+	app.files_last_ms = time.now().unix_milli()
+	app.file_index = msg.paths
+	app.palette_index = 0
+	app.cfg.logger.debug('ui file index count=${msg.paths.len}')
+	return bobatea.no_cmd
 }
 
 fn (mut app App) move_cursor_vertical(delta int) {
@@ -403,11 +460,14 @@ fn (mut app App) move_cursor_vertical(delta int) {
 }
 
 fn (app &App) active_palette_kind() string {
+	if app.effort_picker {
+		return 'effort'
+	}
 	if app.palette_query() != none {
 		return 'command'
 	}
-	if app.skill_palette_query() != none {
-		return 'skill'
+	if app.mention_palette_query() != none {
+		return 'mention'
 	}
 	return ''
 }
@@ -426,7 +486,11 @@ fn (app &App) palette_query() ?string {
 	return app.input[1..].string()
 }
 
-fn (app &App) skill_palette_query() ?string {
+// mention_palette_query returns the text after an @ token at the cursor. The
+// token must start the input or follow whitespace, so email addresses do not
+// open the palette. Quoted paths are only produced by completion; while typing
+// the query ends at the next @, space, or newline.
+fn (app &App) mention_palette_query() ?string {
 	if app.input_starts_with_shell() {
 		return none
 	}
@@ -434,13 +498,13 @@ fn (app &App) skill_palette_query() ?string {
 		return none
 	}
 	mut start := app.cursor - 1
-	for start >= 0 && app.input[start] != `@` && app.input[start] != ` ` && app.input[start] != `\n` {
+	for start >= 0 && app.input[start] != `@` && !mention_boundary(app.input[start]) {
 		start--
 	}
 	if start < 0 || app.input[start] != `@` {
 		return none
 	}
-	if start > 0 && app.input[start - 1] != ` ` && app.input[start - 1] != `\n` {
+	if start > 0 && !mention_boundary(app.input[start - 1]) {
 		return none
 	}
 	for i in start + 1 .. app.cursor {
@@ -452,11 +516,11 @@ fn (app &App) skill_palette_query() ?string {
 }
 
 fn (app &App) palette_open() bool {
-	return app.palette_query() != none || app.skill_palette_query() != none
+	return app.effort_picker || app.palette_query() != none || app.mention_palette_query() != none
 }
 
 // input_starts_with_shell mirrors submit's check: leading ASCII whitespace is
-// ignored, so " !ls" is a shell command and must not open the skill palette.
+// ignored, so " !ls" is a shell command and must not open the mention palette.
 fn (app &App) input_starts_with_shell() bool {
 	for r in app.input {
 		if r == ` ` || r == `\t` || r == `\n` || r == `\r` {
@@ -467,19 +531,46 @@ fn (app &App) input_starts_with_shell() bool {
 	return false
 }
 
-fn (app &App) skill_palette_matches() []skills.Skill {
-	query := app.skill_palette_query() or { return []skills.Skill{} }
+fn (app &App) mention_palette_matches() []MentionMatch {
+	query := app.mention_palette_query() or { return []MentionMatch{} }
 	registry := skills.discover()
+	mut scored := []MentionMatch{}
 	if query == '' {
-		return registry.skills
+		for i, path in app.file_index {
+			scored << MentionMatch{
+				kind:  .file
+				value: path
+				rank:  i
+			}
+		}
+		for i, skill in registry.skills {
+			scored << MentionMatch{
+				kind:        .skill
+				value:       skill.name
+				description: skill.description
+				rank:        i
+			}
+		}
+		return scored
 	}
-	mut scored := []SkillMatch{}
-	for i, skill in registry.skills {
-		if score := commands.fuzzy_score(query, skill.name) {
-			scored << SkillMatch{
-				skill: skill
+	for i, path in app.file_index {
+		if score := commands.fuzzy_score(query, path) {
+			scored << MentionMatch{
+				kind:  .file
+				value: path
 				score: score
 				rank:  i
+			}
+		}
+	}
+	for i, skill in registry.skills {
+		if score := commands.fuzzy_score(query, skill.name) {
+			scored << MentionMatch{
+				kind:        .skill
+				value:       skill.name
+				description: skill.description
+				score:       score
+				rank:        i
 			}
 		}
 	}
@@ -491,11 +582,7 @@ fn (app &App) skill_palette_matches() []skills.Skill {
 			j--
 		}
 	}
-	mut matches := []skills.Skill{cap: scored.len}
-	for item in scored {
-		matches << item.skill
-	}
-	return matches
+	return scored
 }
 
 fn (app &App) palette_matches() []commands.Command {
@@ -519,8 +606,22 @@ fn (app &App) palette_selected() ?commands.Command {
 }
 
 fn (mut app App) move_palette(delta int) {
-	if app.active_palette_kind() == 'skill' {
-		app.move_skill_palette(delta)
+	if app.active_palette_kind() == 'effort' {
+		options := app.reasoning_effort_options()
+		if options.len == 0 {
+			return
+		}
+		app.palette_index += delta
+		if app.palette_index < 0 {
+			app.palette_index = 0
+		}
+		if app.palette_index >= options.len {
+			app.palette_index = options.len - 1
+		}
+		return
+	}
+	if app.active_palette_kind() == 'mention' {
+		app.move_mention_palette(delta)
 		return
 	}
 	matches := app.palette_matches()
@@ -536,8 +637,35 @@ fn (mut app App) move_palette(delta int) {
 	}
 }
 
-fn (mut app App) move_skill_palette(delta int) {
-	matches := app.skill_palette_matches()
+fn (mut app App) handle_effort_picker_key(key_name string) bobatea.Cmd {
+	options := app.reasoning_effort_options()
+	match key_name {
+		'up' {
+			app.move_palette(-1)
+		}
+		'down' {
+			app.move_palette(1)
+		}
+		'enter' {
+			if options.len == 0 {
+				app.command_info('no reasoning effort options are known for this model')
+			} else if app.palette_index >= 0 && app.palette_index < options.len {
+				effort := options[app.palette_index]
+				app.select_reasoning_effort(effort)
+				app.command_info('reasoning effort set to ${effort}')
+			}
+			app.effort_picker = false
+		}
+		'escape' {
+			app.effort_picker = false
+		}
+		else {}
+	}
+	return bobatea.no_cmd
+}
+
+fn (mut app App) move_mention_palette(delta int) {
+	matches := app.mention_palette_matches()
 	if matches.len == 0 {
 		return
 	}
@@ -550,8 +678,8 @@ fn (mut app App) move_skill_palette(delta int) {
 	}
 }
 
-fn (app &App) selected_skill() ?skills.Skill {
-	matches := app.skill_palette_matches()
+fn (app &App) selected_mention() ?MentionMatch {
+	matches := app.mention_palette_matches()
 	if matches.len == 0 {
 		return none
 	}
@@ -565,9 +693,26 @@ fn (app &App) selected_skill() ?skills.Skill {
 	return matches[index]
 }
 
+fn mention_has_whitespace(value string) bool {
+	for r in value {
+		if r == ` ` || r == `\t` || r == `\n` || r == `\r` {
+			return true
+		}
+	}
+	return false
+}
+
+fn mention_completion_text(item MentionMatch) string {
+	mut value := item.value
+	if item.kind == .file && mention_has_whitespace(value) {
+		value = '"${value}"'
+	}
+	return '@' + value
+}
+
 fn (mut app App) complete_palette() {
-	if app.palette_kind == 'skill' {
-		skill := app.selected_skill() or { return }
+	if app.palette_kind == 'mention' {
+		selected := app.selected_mention() or { return }
 		mut start := app.cursor - 1
 		for start >= 0 && app.input[start] != `@` {
 			start--
@@ -575,11 +720,12 @@ fn (mut app App) complete_palette() {
 		if start < 0 {
 			return
 		}
+		text := mention_completion_text(selected)
 		mut updated := app.input[..start].clone()
-		updated << ('@' + skill.name).runes()
+		updated << text.runes()
 		updated << app.input[app.cursor..]
 		app.input = updated
-		app.cursor = start + ('@' + skill.name).runes().len
+		app.cursor = start + text.runes().len
 		app.palette_index = 0
 		return
 	}
@@ -590,9 +736,9 @@ fn (mut app App) complete_palette() {
 }
 
 fn (mut app App) submit_palette() bobatea.Cmd {
-	if app.active_palette_kind() == 'skill' {
-		app.palette_kind = 'skill'
-		if app.selected_skill() != none {
+	if app.active_palette_kind() == 'mention' {
+		app.palette_kind = 'mention'
+		if app.selected_mention() != none {
 			app.complete_palette()
 			app.insert_runes([' '.runes()[0]])
 		}
@@ -618,6 +764,18 @@ fn (mut app App) run_command(cmd commands.Command) bobatea.Cmd {
 	match cmd.name {
 		'help' {
 			app.show_help()
+		}
+		'effort' {
+			if app.reasoning_effort_options().len == 0 {
+				if app.cfg.reasoning_metadata_known && !app.cfg.reasoning_supported {
+					app.command_info('model ${app.cfg.model} does not advertise reasoning support')
+				} else {
+					app.command_info('reasoning effort support is unknown for ${app.cfg.model}; configure reasoning_effort_levels in config.toml if supported')
+				}
+				app.clear_input()
+				return bobatea.no_cmd
+			}
+			app.open_effort_picker()
 		}
 		'login' {
 			if app.busy {
@@ -715,6 +873,7 @@ fn (mut app App) show_help() {
 		text: 'Commands\n' +
 			'  /login  Configure a provider and API key\n' +
 			'  /models Choose the active model; ctrl+p pins favorites\n' +
+			'  /effort Choose a supported reasoning effort for this model\n' +
 			'  /new   Start a fresh conversation (clears context and history)\n' +
 			'  /init  Inspect the project and create or update AGENTS.md (build mode)\n' +
 			'  /help  Show this help\n\n' +
@@ -723,8 +882,8 @@ fn (mut app App) show_help() {
 			'  !!cmd  Run a shell command without adding it to context\n\n' +
 			'Type / to open the command palette. Type to filter, ↑/↓ select, Tab completes, Enter runs, Esc closes.\n\n' +
 			'Tips\n' +
-			'  Tab switches plan/build; Alt+Tab cycles reasoning effort\n' +
-			'  Ctrl+O inserts a newline; Enter sends or steers\n' +
+			'  Tab switches plan/build; /effort changes supported reasoning levels\n' +
+			'  Shift+Enter inserts a newline; Enter sends or steers\n' +
 			'  PgUp/PgDn or the mouse wheel scrolls the transcript\n' +
 			'  Ctrl+C clears the draft, cancels a turn, or stops waiting for a shell command\n' +
 			'  Ctrl+D quits'
@@ -749,9 +908,9 @@ fn (mut app App) submit() bobatea.Cmd {
 		return app.start_shell(invocation.command, invocation.include_context)
 	}
 	if app.palette_open() {
-		if app.skill_palette_query() != none {
-			if app.selected_skill() != none {
-				app.palette_kind = 'skill'
+		if app.mention_palette_query() != none {
+			if app.selected_mention() != none {
+				app.palette_kind = 'mention'
 				app.complete_palette()
 				app.insert_runes(' '.runes())
 				return bobatea.no_cmd
@@ -844,7 +1003,8 @@ fn (mut app App) start_shell(command string, include_context bool) bobatea.Cmd {
 }
 
 fn (mut app App) start_turn(text string) bobatea.Cmd {
-	return app.start_turn_with_skills(text, app.mode, text, skill_references(text))
+	return app.start_turn_with_refs(text, app.mode, text, skill_references(text),
+		file_references(text))
 }
 
 fn skill_references(text string) []string {
@@ -868,13 +1028,94 @@ fn skill_references_from(text string, registry skills.Registry) []string {
 	return selected
 }
 
+fn file_references(text string) []string {
+	return file_references_from(text, skills.discover(), os.getwd())
+}
+
+fn mention_boundary(r rune) bool {
+	return r == ` ` || r == `\t` || r == `\n` || r == `\r`
+}
+
+// trim_file_reference removes trailing sentence punctuation only when the
+// longer token does not itself name a file. A file such as "notes.v" therefore
+// keeps its extension, while "notes.v," still resolves.
+fn trim_file_reference(raw string, root string) string {
+	mut candidate := raw
+	for candidate != '' {
+		if files.resolve(root, candidate) != none {
+			return candidate
+		}
+		last := candidate[candidate.len - 1]
+		if last !in [`,`, `.`, `;`, `:`, `!`, `?`, `)`, `]`, `}`] {
+			break
+		}
+		candidate = candidate[..candidate.len - 1]
+	}
+	return candidate
+}
+
+// file_references_from returns files mentioned as @path tokens. Quoted paths
+// support spaces; unquoted paths run to the next whitespace. A token that names
+// a skill is left to skill_references_from so an exact @skill keeps its meaning.
+fn file_references_from(text string, registry skills.Registry, root string) []string {
+	runes := text.runes()
+	mut selected := []string{}
+	mut seen := map[string]bool{}
+	mut i := 0
+	for i < runes.len {
+		if runes[i] != `@` {
+			i++
+			continue
+		}
+		if i > 0 && !mention_boundary(runes[i - 1]) {
+			i++
+			continue
+		}
+		mut j := i + 1
+		if j >= runes.len {
+			break
+		}
+		mut raw := ''
+		if runes[j] == `"` {
+			j++
+			start := j
+			for j < runes.len && runes[j] != `"` {
+				j++
+			}
+			if j >= runes.len {
+				break
+			}
+			raw = runes[start..j].string()
+			j++
+		} else {
+			start := j
+			for j < runes.len && !mention_boundary(runes[j]) {
+				j++
+			}
+			raw = runes[start..j].string()
+		}
+		i = j
+		raw = trim_file_reference(raw, root)
+		if raw == '' || registry.find(raw) != none {
+			continue
+		}
+		path := files.resolve(root, raw) or { continue }
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		selected << path
+	}
+	return selected
+}
+
 // start_turn_with sends text to the model in mode while showing display in the
 // transcript. Commands use a compact display line for their long prompts.
 fn (mut app App) start_turn_with(text string, mode agent.Mode, display string) bobatea.Cmd {
-	return app.start_turn_with_skills(text, mode, display, [])
+	return app.start_turn_with_refs(text, mode, display, [], [])
 }
 
-fn (mut app App) start_turn_with_skills(text string, mode agent.Mode, display string, selected_skills []string) bobatea.Cmd {
+fn (mut app App) start_turn_with_refs(text string, mode agent.Mode, display string, selected_skills []string, selected_files []string) bobatea.Cmd {
 	if app.state == unsafe { nil } {
 		return bobatea.no_cmd
 	}
@@ -897,13 +1138,13 @@ fn (mut app App) start_turn_with_skills(text string, mode agent.Mode, display st
 	app.reset_thought()
 	app.turn_tools = 0
 	app.last_tick_ms = time.now().unix_milli()
-	app.cfg.logger.info('ui turn dispatch mode=${mode} chars=${text.len}')
+	app.cfg.logger.info('ui turn dispatch mode=${mode} chars=${text.len} files=${selected_files.len} skills=${selected_skills.len}')
 	if text != '' {
 		app.cfg.logger.debug('ui turn input=${logging.log_preview(text, 200)}')
 	}
 	mut state := app.state
-	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode, selected_skills] () bobatea.Msg {
-		result := state.agent.run_turn_with_skills(text, mode, selected_skills)
+	turn_cmd := bobatea.cmd_fn(fn [mut state, text, mode, selected_skills, selected_files] () bobatea.Msg {
+		result := state.agent.run_turn_with_refs(text, mode, selected_skills, selected_files)
 		return AgentReplyMsg{
 			result: result
 		}
@@ -1596,36 +1837,63 @@ fn clip_to_width(text string, width int) string {
 	return runes[..width - 1].string() + '…'
 }
 
-fn (mut app App) draw_skill_palette(mut ctx bobatea.Context, separator_y int, width int) {
-	matches := app.skill_palette_matches()
+fn (mut app App) draw_mention_palette(mut ctx bobatea.Context, separator_y int, width int) {
+	matches := app.mention_palette_matches()
 	max_rows := separator_y - 2
 	if max_rows < 1 {
 		return
 	}
-	rows := if matches.len == 0 {
+	mut rows := if matches.len == 0 {
 		1
 	} else if matches.len > palette_max_rows {
 		palette_max_rows
 	} else {
 		matches.len
 	}
+	if rows > max_rows {
+		rows = max_rows
+	}
 	top := separator_y - rows
+	if top < 2 {
+		return
+	}
+	mut selected := app.palette_index
+	if selected < 0 {
+		selected = 0
+	}
+	if matches.len > 0 && selected >= matches.len {
+		selected = matches.len - 1
+	}
+	mut start := 0
+	if matches.len > rows && selected >= rows {
+		start = selected - rows + 1
+	}
 	body_width := if width - 2 < 1 { 1 } else { width - 2 }
 	for i in 0 .. rows {
 		y := top + i
 		if matches.len == 0 {
 			ctx.set_color(bobatea.Color{ r: 210, g: 170, b: 100 })
-			ctx.draw_text(1, y, clip_to_width('no matching skills', body_width))
+			message := if app.files_loading {
+				'loading project files…'
+			} else {
+				'no matching files or skills'
+			}
+			ctx.draw_text(1, y, clip_to_width(message, body_width))
 			ctx.reset_color()
 			continue
 		}
-		idx := i
+		idx := start + i
 		if idx >= matches.len {
 			break
 		}
-		skill := matches[idx]
-		text := clip_to_width('@${skill.name}   ${skill.description}', body_width)
-		if idx == app.palette_index {
+		item := matches[idx]
+		label := if item.kind == .file { 'file' } else { 'skill' }
+		mut text := pad_right(label, 5) + ' @' + item.value
+		if item.kind == .skill && item.description != '' {
+			text += '   ${item.description}'
+		}
+		text = clip_to_width(text, body_width)
+		if idx == selected {
 			bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{ r: 55, g: 62, b: 76 },
 				bobatea.Color{ r: 245, g: 245, b: 245 }, pad_right(text, body_width))
 			ctx.reset_bg_color()
@@ -1638,11 +1906,63 @@ fn (mut app App) draw_skill_palette(mut ctx bobatea.Context, separator_y int, wi
 	}
 }
 
-// draw_palette paints a fuzzy command or skill palette over the bottom rows of
-// the transcript, just above the input separator.
+fn (mut app App) draw_effort_palette(mut ctx bobatea.Context, separator_y int, width int) {
+	options := app.reasoning_effort_options()
+	max_rows := separator_y - 2
+	if max_rows < 1 {
+		return
+	}
+	rows := if options.len > max_rows {
+		max_rows
+	} else if options.len == 0 {
+		1
+	} else {
+		options.len
+	}
+	top := separator_y - rows
+	body_width := if width - 2 < 1 { 1 } else { width - 2 }
+	if options.len == 0 {
+		ctx.set_color(login_error_color())
+		ctx.draw_text(1, top, clip_to_width('reasoning effort support unknown for this model', body_width))
+		ctx.reset_color()
+		return
+	}
+	mut start := 0
+	if options.len > rows && app.palette_index >= rows {
+		start = app.palette_index - rows + 1
+	}
+	for i in 0 .. rows {
+		idx := start + i
+		if idx >= options.len {
+			break
+		}
+		effort := options[idx]
+		default_note := if effort == app.cfg.reasoning_default_effort { ' · default' } else { '' }
+		mandatory_note := if app.cfg.reasoning_mandatory { ' · reasoning required' } else { '' }
+		active_note := if effort == current_reasoning_effort(app.cfg) { ' · current' } else { '' }
+		text := clip_to_width('${effort}${default_note}${active_note}${mandatory_note}', body_width)
+		if idx == app.palette_index {
+			bobatea.paint_text_on_background(mut ctx, 1, top + i, bobatea.Color{ r: 55, g: 62, b: 76 },
+				bobatea.Color{ r: 245, g: 245, b: 245 }, pad_right(text, body_width))
+			ctx.reset_bg_color()
+			ctx.reset_color()
+		} else {
+			ctx.set_color(bobatea.Color{ r: 155, g: 155, b: 155 })
+			ctx.draw_text(1, top + i, text)
+			ctx.reset_color()
+		}
+	}
+}
+
+// draw_palette paints a fuzzy command or mention palette over the bottom rows
+// of the transcript, just above the input separator.
 fn (mut app App) draw_palette(mut ctx bobatea.Context, separator_y int, width int) {
-	if app.active_palette_kind() == 'skill' {
-		app.draw_skill_palette(mut ctx, separator_y, width)
+	if app.active_palette_kind() == 'effort' {
+		app.draw_effort_palette(mut ctx, separator_y, width)
+		return
+	}
+	if app.active_palette_kind() == 'mention' {
+		app.draw_mention_palette(mut ctx, separator_y, width)
 		return
 	}
 	matches := app.palette_matches()
@@ -1909,8 +2229,11 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	effort_str := current_reasoning_effort(app.cfg)
 	shell_note := if app.shell_running { ' · shell running' } else { '' }
 	mut status := if app.palette_open() {
-		if app.active_palette_kind() == 'skill' {
-			'skill · ↑/↓ select · tab/enter complete · esc close'
+		if app.active_palette_kind() == 'effort' {
+			'effort · ↑/↓ select · enter choose · esc close'
+		} else if app.active_palette_kind() == 'mention' {
+			loading := if app.files_loading { ' · loading files…' } else { '' }
+			'mention · ↑/↓ select · tab/enter complete · esc close${loading}'
 		} else {
 			'command · ↑/↓ select · tab complete · enter run · esc close'
 		}
@@ -1921,7 +2244,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		frame := spinner_frames[app.spinner % spinner_frames.len]
 		'${status_mode} · ${frame} running shell… · ctrl+c stop waiting · effort=${effort_str}'
 	} else {
-		'${status_mode} · enter send · ctrl+o newline · tab mode · alt+tab effort(${effort_str}) · pgup/pgdn · ctrl+d quit'
+		'${status_mode} · enter send · shift+enter newline · tab mode · /effort (${effort_str}) · pgup/pgdn · ctrl+d quit'
 	}
 	if !app.follow {
 		status += ' · ↑ scrolled'

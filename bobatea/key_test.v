@@ -19,6 +19,10 @@ fn test_resolve_key_msg_ctrl_and_symbol() {
 }
 
 fn test_resolve_key_msg_modifiers_make_key_special() {
+	shift_enter := resolve_key_msg(Event{ code: .enter, modifiers: .shift })
+	assert shift_enter.string() == 'shift+enter'
+	assert shift_enter.k_type == .special
+
 	assert resolve_key_msg(Event{ utf8: 'z' }).k_type == .runes
 	assert resolve_key_msg(Event{ modifiers: .ctrl, utf8: 'z' }).k_type == .special
 	assert resolve_key_msg(Event{ code: .z, modifiers: .shift, utf8: 'Z' }).k_type == .runes

@@ -18,12 +18,14 @@ name and `No description provided.` as fallbacks. Skill instructions are not
 loaded at startup. Vale puts discovered names and descriptions in the system
 prompt and offers the `read_skill` tool so the model may load relevant skills.
 
-Type `@` in the input to open fuzzy skill suggestions. Use `↑`/`↓` to select;
-`Tab` completes the selected name. A recognized exact `@skill-name` in a prompt
-loads that skill before the first model request. Multiple references are
-supported. Unknown references remain ordinary prompt text and load no skill.
-The `@skill-name` text is still sent as part of the user's prompt. The model
-may load further skills in addition to explicit selections.
+Type `@` in the input to open the combined mention palette. Project files and
+skills are listed together, labeled `file` or `skill`; see
+[mentions](mentions.md). Use `↑`/`↓` to select; `Tab` completes the selected
+name. A recognized exact `@skill-name` in a prompt loads that skill before the
+first model request. Multiple references are supported. Unknown references
+remain ordinary prompt text and load no skill. The `@skill-name` text is still
+sent as part of the user's prompt. The model may load further skills in addition
+to explicit selections.
 
 `read_skill` reads `SKILL.md` when `path` is omitted, or a supporting file such
 as `references/guide.md` when given a relative path. Reads are restricted to

@@ -26,6 +26,12 @@ pub fn all() []Command {
 			keywords: ['model', 'switch', 'pin', 'favorite', 'provider']
 		},
 		Command{
+			name:     'effort'
+			summary:  'Choose a reasoning effort supported by the current model'
+			usage:    '/effort'
+			keywords: ['reasoning', 'thinking', 'level', 'model']
+		},
+		Command{
 			name:     'new'
 			summary:  'Start a fresh conversation (clears context and history)'
 			usage:    '/new'

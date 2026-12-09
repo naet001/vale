@@ -15,7 +15,7 @@ terminal UI.
 
 ────────────────────────────────────────────────────────
  > _
- build · enter send · ctrl+o newline · tab mode · pgup/pgdn · ctrl+d quit
+ build · enter send · shift+enter newline · tab mode · pgup/pgdn · ctrl+d quit
 ```
 
 ## What it does
@@ -32,6 +32,9 @@ terminal UI.
   history; `/new` starts a fresh conversation.
 - **commands** — type `/` to fuzzy-search slash commands: `/new`, `/init`, and
   `/help`. See [Commands](#commands).
+- **file references** — type `@` to fuzzy-search project files and skills.
+  Select a file to add its relative path; the agent preloads its contents before
+  the next request. See [docs/mentions.md](docs/mentions.md).
 - **shell input** — start a line with `!` to run a command and add its output to
   context, or `!!` to run it without adding output to context. See
   [docs/shell.md](docs/shell.md).
@@ -129,10 +132,11 @@ the context on startup.
 | Key | Action |
 | --- | --- |
 | `/` | open the fuzzy command palette when typed at the start of the input |
+| `@` | open the fuzzy file/skill mention palette; `Tab` completes the selection |
 | `!cmd` | run a shell command and add its output to context |
 | `!!cmd` | run a shell command without adding its output to context |
 | `Enter` | send the input or run the highlighted command; while a turn runs, queue normal text as steering |
-| `Ctrl+O` | insert a newline (`Alt+Enter` too, where the terminal reports it) |
+| `Shift+Enter` | insert a newline (`Alt+Enter` is also supported where the terminal reports it) |
 | `Tab` | toggle plan/build mode; complete the highlighted command while the palette is open |
 | `PgUp` / `PgDn` | scroll the transcript 10 lines |
 | Mouse wheel | scroll the transcript 3 lines |
@@ -150,6 +154,8 @@ to select text natively (the exact modifier is terminal-dependent).
 - [docs/README.md](docs/README.md) — documentation index
 - [docs/architecture.md](docs/architecture.md) — how the pieces fit together
 - [docs/commands.md](docs/commands.md) — the slash-command palette and commands
+- [docs/mentions.md](docs/mentions.md) — the unified `@` palette for files and skills
+- [docs/skills.md](docs/skills.md) — skill discovery and `read_skill`
 - [docs/shell.md](docs/shell.md) — user-run `!` and `!!` shell commands
 - [docs/tools.md](docs/tools.md) — the read, write, edit and bash tools
 - [docs/modes.md](docs/modes.md) — plan and build modes

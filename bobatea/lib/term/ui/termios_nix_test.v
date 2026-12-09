@@ -110,6 +110,18 @@ fn test_parse_cursor_position_finds_the_report_among_typed_keys() {
 	assert y3 == 9
 }
 
+fn test_escape_sequence_parses_shift_enter_reports() {
+	kitty_event, kitty_len := escape_sequence('\x1b[13;2u')
+	assert kitty_len == 7
+	assert kitty_event.code == .enter
+	assert kitty_event.modifiers.has(.shift)
+
+	modify_other_keys_event, modify_other_keys_len := escape_sequence('\x1b[27;2;13~')
+	assert modify_other_keys_len == 10
+	assert modify_other_keys_event.code == .enter
+	assert modify_other_keys_event.modifiers.has(.shift)
+}
+
 fn test_parse_cursor_position_rejects_anything_but_a_report() {
 	for s in ['', 'x', '\033', '\033[', '\033[R', '\033[45R', '\033[;70R', '\033[45;R', '\033[45;70',
 		'\033[1;2;3R', '\033[A', 'hello'] {

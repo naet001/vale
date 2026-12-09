@@ -19,9 +19,9 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   error on the first turn.
 - No CI or pre-commit hooks. Before finishing:
   `make fmt` (or `v fmt -w main.v ui.v logging config turn provider tools agent
-  render commands skills shell`) and `make test`.
+  render commands skills shell files`) and `make test`.
 - `make test` runs `v test *.v ./logging ./config ./turn ./provider ./tools
-  ./agent ./render ./commands ./skills ./shell`. The package list is explicit because `v test .`
+  ./agent ./render ./commands ./skills ./shell ./files`. The package list is explicit because `v test .`
   recurses into `bobatea/` and some of its tests do not compile.
 - Why `ui.v` stays in the root `main` package: V 0.5.2's test runner rejects a
   subpackage test that imports bobatea (its nested `lib/term/ui` module causes a
@@ -43,15 +43,16 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   the diagnostic file logger, `turn/` the shared
   `TurnEvent`/`CancelToken`/`SteerQueue` primitives, `render/` the
   markdown-to-styled-runs renderer, `commands/` the slash-command registry,
-  fuzzy matcher, and `/init` prompt, and `shell/` user-run `!`/`!!` command
-  execution.
-- Import direction is one-way: `logging`, `turn`, `commands`, and `shell` are
-  leaves; `config` imports `logging`; `provider` imports `config`, `logging`,
-  `turn`; `tools` imports `provider`; `agent` imports `config`, `logging`,
-  `turn`, `provider`, `tools`; `render` imports only `x.markdown`; the root
-  `main` package imports `agent`, `commands`, `config`, `logging`, `render`,
-  `shell`, `turn`, and `skills`. Do not introduce a cycle: V has no circular
-  imports.
+  fuzzy matcher, and `/init` prompt, `shell/` user-run `!`/`!!` command
+  execution, and `files/` project file discovery and @ reference path
+  resolution.
+- Import direction is one-way: `logging`, `turn`, `commands`, `shell`, and
+  `files` are leaves; `config` imports `logging`; `provider` imports `config`,
+  `logging`, `turn`; `tools` imports `provider`; `agent` imports `config`,
+  `logging`, `turn`, `provider`, `tools`; `render` imports only `x.markdown`;
+  the root `main` package imports `agent`, `commands`, `config`, `files`,
+  `logging`, `render`, `shell`, `skills`, and `turn`. Do not introduce a cycle:
+  V has no circular imports.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool
   execution happen on the background thread. User `!`/`!!` commands use the
@@ -89,13 +90,22 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   `App.turn_mode` so the header can keep showing the user's selected mode. Do not
   make `/init` write `AGENTS.md` locally, and do not start loading `AGENTS.md`
   into context without an explicit request.
+- Typing `@` opens one mention palette for project files and skills. Keep the
+  file index loaded in the background (`files/`), never in `handle_key`, and
+  render the two kinds distinctly. Completion inserts `@path` (quoted when the
+  path has whitespace) or `@skill-name`. On submit, `file_references_from`
+  resolves only regular files under the working directory; absolute paths,
+  parent traversal, and symlink escapes are rejected, and an exact skill name
+  keeps precedence. The agent preloads each referenced file as a synthetic
+  `read` tool call, capped at 10 file references per turn, exactly like
+  selected skills. See `docs/mentions.md`.
 - Input starting with `!` is a user shell command handled by the UI, not a model
   tool and not a slash command. `!cmd` runs through `shell.run` and queues the
   command, exit code, and output for the next turn; `!!cmd` is display-only.
   Shell commands are allowed in both modes and while a turn runs, but only one
   may be in flight. `shell.run` uses `sh -c`, redirects stdin from `/dev/null`,
   caps output at 64 KiB, and applies a 120-second `timeout`/`gtimeout` when
-  available. Suppress the `@` skill palette for `!` input. See `docs/shell.md`.
+  available. Suppress the `@` mention palette for `!` input. See `docs/shell.md`.
 - Reasoning is display-only. `delta.reasoning_content` (falling back to
   `delta.reasoning`) becomes `.reasoning_delta` and a transcript block that
   collapses to `Thought for Xs`. It must never enter `provider.ChatMessage` or
