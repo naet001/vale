@@ -36,7 +36,8 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
 
 ## Architecture and invariants
 
-- `main.v` loads config, creates the shared `Agent`, and starts bobatea.
+- `main.v` loads config, creates the shared `Agent`, and starts bobatea;
+  `vale daemon …` instead runs the daemon entrypoint in `daemon.v`.
   `ui.v` owns the model/transcript/input and the command palette. Packages:
   `agent/` the turn loop and mode gating, `provider/` HTTP/SSE and wire types,
   `tools/` tool implementations/schemas, `config/` XDG TOML + env, `logging/`
@@ -45,13 +46,20 @@ optional diagnostic log. Detailed behavior docs live in `docs/`.
   markdown-to-styled-runs renderer, `commands/` the slash-command registry,
   fuzzy matcher, and `/init` prompt, `shell/` user-run `!`/`!!` command
   execution, and `files/` project file discovery and @ reference path
-  resolution.
+  resolution. Vale is daemon-first: `session/` owns per-session agents,
+  workspaces and sequenced event logs, `server/` exposes them over the one
+  Client API in `docs/api.md`, and `wire/` is the shared JSON protocol.
+  Frontends must not grow their own agent runtime; the daemon works with no
+  frontend connected. (The TUI still drives its in-process agent directly;
+  migrating it to the daemon client is the next milestone.)
 - Import direction is one-way: `logging`, `turn`, `commands`, `shell`, and
-  `files` are leaves; `config` imports `logging`; `provider` imports `config`,
+  `files` are leaves; `wire` is a leaf; `config` imports `logging`; `provider` imports `config`,
   `logging`, `turn`; `tools` imports `provider`; `agent` imports `config`,
   `logging`, `turn`, `provider`, `tools`; `render` imports only `x.markdown`;
-  the root `main` package imports `agent`, `commands`, `config`, `files`,
-  `logging`, `render`, `shell`, `skills`, and `turn`. Do not introduce a cycle:
+  `session` imports `agent` (and its deps), `shell`, `files`, `skills`, `turn`,
+  `wire`; `server` imports `session` and `wire`; the root `main` package
+  imports `agent`, `commands`, `config`, `files`, `logging`, `render`,
+  `server`, `session`, `shell`, `skills`, `turn`, and `wire`. Do not introduce a cycle:
   V has no circular imports.
 - Never block `App.update`/`handle_key`. `App.submit()` dispatches the turn
   through `bobatea.cmd_fn` and re-arms an 80 ms tick while busy; HTTP and tool

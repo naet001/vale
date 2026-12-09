@@ -69,6 +69,42 @@ pub:
 	content string
 }
 
+// ExecContext carries the per-session execution environment for tools: the
+// workspace relative paths resolve against, and optionally a pre-discovered
+// skill registry. An empty workspace inherits the process working directory,
+// which preserves the pre-daemon single-session behaviour.
+pub struct ExecContext {
+pub:
+	workspace string
+	registry  skills.Registry
+}
+
+fn resolve_workspace_path(ctx ExecContext, path string) string {
+	if path == '' || ctx.workspace == '' || os.is_abs_path(path) {
+		return path
+	}
+	return os.join_path(ctx.workspace, path)
+}
+
+// exec_argv runs argv directly (no shell) in the workspace when one is set,
+// mirroring os.exec output/exit-code semantics with stderr merged in.
+fn exec_argv(args []string, workspace string) (int, string) {
+	if workspace == '' {
+		res := os.exec(args)
+		return res.exit_code, res.output
+	}
+	filename := os.find_abs_path_of_executable(args[0]) or { args[0] }
+	mut proc := os.new_process(filename)
+	proc.set_args(args[1..])
+	proc.set_work_folder(workspace)
+	proc.set_redirect_stdio_merged()
+	proc.wait()
+	code := proc.code
+	output := proc.stdout_slurp()
+	proc.close()
+	return code, output
+}
+
 pub fn truncate_skill_output(content string) string {
 	return truncate_output(content)
 }
@@ -77,7 +113,11 @@ pub fn truncate_skill_output(content string) string {
 // path belongs to the caller; this only applies the same read and truncation
 // policy as the read tool.
 pub fn read_reference(path string) ToolResult {
-	return tool_read(path)
+	return tool_read_ctx(ExecContext{}, path)
+}
+
+pub fn read_reference_ctx(ctx ExecContext, path string) ToolResult {
+	return tool_read_ctx(ctx, path)
 }
 
 fn truncate_output(s string) string {
@@ -102,13 +142,17 @@ fn timeout_prefix(seconds int) string {
 }
 
 fn tool_read(path string) ToolResult {
+	return tool_read_ctx(ExecContext{}, path)
+}
+
+fn tool_read_ctx(ctx ExecContext, path string) ToolResult {
 	if path == '' {
 		return ToolResult{
 			name:    'read'
 			content: 'error: path is required'
 		}
 	}
-	data := os.read_file(path) or {
+	data := os.read_file(resolve_workspace_path(ctx, path)) or {
 		return ToolResult{
 			name:    'read'
 			content: 'error: ${err}'
@@ -121,13 +165,18 @@ fn tool_read(path string) ToolResult {
 }
 
 fn tool_write(path string, content string) ToolResult {
+	return tool_write_ctx(ExecContext{}, path, content)
+}
+
+fn tool_write_ctx(ctx ExecContext, path string, content string) ToolResult {
 	if path == '' {
 		return ToolResult{
 			name:    'write'
 			content: 'error: path is required'
 		}
 	}
-	parent := os.dir(path)
+	resolved := resolve_workspace_path(ctx, path)
+	parent := os.dir(resolved)
 	if parent != '' && parent != '.' {
 		os.mkdir_all(parent) or {
 			return ToolResult{
@@ -136,7 +185,7 @@ fn tool_write(path string, content string) ToolResult {
 			}
 		}
 	}
-	os.write_file(path, content) or {
+	os.write_file(resolved, content) or {
 		return ToolResult{
 			name:    'write'
 			content: 'error: ${err}'
@@ -149,6 +198,10 @@ fn tool_write(path string, content string) ToolResult {
 }
 
 fn tool_edit(path string, old_string string, new_string string) ToolResult {
+	return tool_edit_ctx(ExecContext{}, path, old_string, new_string)
+}
+
+fn tool_edit_ctx(ctx ExecContext, path string, old_string string, new_string string) ToolResult {
 	if path == '' {
 		return ToolResult{
 			name:    'edit'
@@ -167,7 +220,8 @@ fn tool_edit(path string, old_string string, new_string string) ToolResult {
 			content: 'error: old_string and new_string are identical'
 		}
 	}
-	data := os.read_file(path) or {
+	resolved := resolve_workspace_path(ctx, path)
+	data := os.read_file(resolved) or {
 		return ToolResult{
 			name:    'edit'
 			content: 'error: ${err}'
@@ -187,7 +241,7 @@ fn tool_edit(path string, old_string string, new_string string) ToolResult {
 		}
 	}
 	updated := data.replace_once(old_string, new_string)
-	os.write_file(path, updated) or {
+	os.write_file(resolved, updated) or {
 		return ToolResult{
 			name:    'edit'
 			content: 'error: ${err}'
@@ -200,6 +254,10 @@ fn tool_edit(path string, old_string string, new_string string) ToolResult {
 }
 
 fn tool_bash_with_timeout(command string, seconds int) ToolResult {
+	return tool_bash_ctx_with_timeout(ExecContext{}, command, seconds)
+}
+
+fn tool_bash_ctx_with_timeout(ctx ExecContext, command string, seconds int) ToolResult {
 	if command == '' {
 		return ToolResult{
 			name:    'bash'
@@ -212,9 +270,9 @@ fn tool_bash_with_timeout(command string, seconds int) ToolResult {
 	} else {
 		'${prefix} sh -c ${shell_quote(command)} 2>&1'
 	}
-	res := os.exec(['sh', '-c', wrapped])
-	out := truncate_output(res.output)
-	if res.exit_code == 0 {
+	exit_code, raw_output := exec_argv(['sh', '-c', wrapped], ctx.workspace)
+	out := truncate_output(raw_output)
+	if exit_code == 0 {
 		return ToolResult{
 			name:    'bash'
 			content: out
@@ -222,12 +280,16 @@ fn tool_bash_with_timeout(command string, seconds int) ToolResult {
 	}
 	return ToolResult{
 		name:    'bash'
-		content: 'exit code ${res.exit_code}\n${out}'
+		content: 'exit code ${exit_code}\n${out}'
 	}
 }
 
 fn tool_bash(command string) ToolResult {
 	return tool_bash_with_timeout(command, default_bash_timeout)
+}
+
+fn tool_bash_ctx(ctx ExecContext, command string) ToolResult {
+	return tool_bash_ctx_with_timeout(ctx, command, default_bash_timeout)
 }
 
 fn plan_escapable(c u8) bool {
@@ -536,6 +598,10 @@ fn timeout_argv(seconds int) []string {
 }
 
 fn tool_bash_plan_with_timeout(command string, seconds int) ToolResult {
+	return tool_bash_plan_ctx_with_timeout(ExecContext{}, command, seconds)
+}
+
+fn tool_bash_plan_ctx_with_timeout(ctx ExecContext, command string, seconds int) ToolResult {
 	argv := tokenize_plan_command(command) or {
 		return ToolResult{
 			name:    'bash'
@@ -553,9 +619,9 @@ fn tool_bash_plan_with_timeout(command string, seconds int) ToolResult {
 	for j in 0 .. prefix.len {
 		run.insert(0, prefix[prefix.len - 1 - j])
 	}
-	res := os.exec(run)
-	out := truncate_output(res.output)
-	if res.exit_code == 0 {
+	exit_code, raw_output := exec_argv(run, ctx.workspace)
+	out := truncate_output(raw_output)
+	if exit_code == 0 {
 		return ToolResult{
 			name:    'bash'
 			content: out
@@ -563,7 +629,7 @@ fn tool_bash_plan_with_timeout(command string, seconds int) ToolResult {
 	}
 	return ToolResult{
 		name:    'bash'
-		content: 'exit code ${res.exit_code}\n${out}'
+		content: 'exit code ${exit_code}\n${out}'
 	}
 }
 
@@ -571,7 +637,15 @@ fn tool_bash_plan(command string) ToolResult {
 	return tool_bash_plan_with_timeout(command, default_bash_timeout)
 }
 
+fn tool_bash_plan_ctx(ctx ExecContext, command string) ToolResult {
+	return tool_bash_plan_ctx_with_timeout(ctx, command, default_bash_timeout)
+}
+
 pub fn execute_tool(call provider.ToolCall) ToolResult {
+	return execute_tool_ctx(ExecContext{}, call)
+}
+
+pub fn execute_tool_ctx(ctx ExecContext, call provider.ToolCall) ToolResult {
 	args := json2.decode[map[string]string](call.function.arguments) or {
 		return ToolResult{
 			name:    call.function.name
@@ -580,7 +654,7 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 	}
 	match call.function.name {
 		'read_skill' {
-			registry := skills.discover()
+			registry := if ctx.registry.root != '' { ctx.registry } else { skills.discover() }
 			name := args['name'] or { '' }
 			path := args['path'] or { '' }
 			content := registry.read(name, path) or {
@@ -595,10 +669,10 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 			}
 		}
 		'read' {
-			return tool_read(args['path'] or { '' })
+			return tool_read_ctx(ctx, args['path'] or { '' })
 		}
 		'write' {
-			return tool_write(args['path'] or { '' }, args['content'] or { '' })
+			return tool_write_ctx(ctx, args['path'] or { '' }, args['content'] or { '' })
 		}
 		'edit' {
 			if 'new_string' !in args {
@@ -610,10 +684,10 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 			path := args['path'] or { '' }
 			old_string := args['old_string'] or { '' }
 			new_string := args['new_string'] or { '' }
-			return tool_edit(path, old_string, new_string)
+			return tool_edit_ctx(ctx, path, old_string, new_string)
 		}
 		'bash' {
-			return tool_bash(args['command'] or { '' })
+			return tool_bash_ctx(ctx, args['command'] or { '' })
 		}
 		else {
 			return ToolResult{
@@ -627,8 +701,12 @@ pub fn execute_tool(call provider.ToolCall) ToolResult {
 // execute_plan_tool is the second layer of plan-mode enforcement: it rejects
 // every tool except read and bash, and bash only runs read-only commands.
 pub fn execute_plan_tool(call provider.ToolCall) ToolResult {
+	return execute_plan_tool_ctx(ExecContext{}, call)
+}
+
+pub fn execute_plan_tool_ctx(ctx ExecContext, call provider.ToolCall) ToolResult {
 	if call.function.name == 'read_skill' {
-		return execute_tool(call)
+		return execute_tool_ctx(ctx, call)
 	}
 	if call.function.name != 'read' && call.function.name != 'bash' {
 		return ToolResult{
@@ -643,9 +721,9 @@ pub fn execute_plan_tool(call provider.ToolCall) ToolResult {
 		}
 	}
 	if call.function.name == 'read' {
-		return tool_read(args['path'] or { '' })
+		return tool_read_ctx(ctx, args['path'] or { '' })
 	}
-	return tool_bash_plan(args['command'] or { '' })
+	return tool_bash_plan_ctx(ctx, args['command'] or { '' })
 }
 
 pub fn read_tool_def() provider.ToolDef {

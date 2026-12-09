@@ -17,7 +17,7 @@ pub enum Mode {
 
 const max_file_references = 10
 
-interface Chatter {
+pub interface Chatter {
 mut:
 	chat(messages []provider.ChatMessage, tools []provider.ToolDef, events chan turn.TurnEvent, cancel &turn.CancelToken) !provider.ChatMessage
 }
@@ -32,6 +32,8 @@ mut:
 	contexts     turn.SteerQueue
 	cancel       turn.CancelToken
 	instructions string
+	workspace    string
+	registry     skills.Registry
 }
 
 fn load_instructions(path string) !string {
@@ -42,25 +44,59 @@ fn load_instructions(path string) !string {
 }
 
 pub fn new_agent(cfg config.Config) Agent {
-	mut backend := provider.new_provider(cfg)
-	instructions := load_instructions(os.join_path(os.getwd(), 'AGENTS.md')) or {
+	return new_agent_in_workspace(cfg, os.getwd())
+}
+
+// new_agent_in_workspace creates an agent whose instructions and tool calls
+// are scoped to workspace. A daemon session owns one agent per workspace.
+pub fn new_agent_in_workspace(cfg config.Config, workspace string) Agent {
+	return new_agent_with_chatter(cfg, workspace, provider.new_provider(cfg))
+}
+
+pub fn new_agent_with_chatter(cfg config.Config, workspace string, chatter Chatter) Agent {
+	ws := if workspace == '' { os.getwd() } else { workspace }
+	instructions := load_instructions(os.join_path(ws, 'AGENTS.md')) or {
 		cfg.logger.warn('${err}; continuing without project instructions')
 		''
 	}
 	return Agent{
 		cfg:          cfg
-		chatter:      backend
+		chatter:      chatter
 		events:       chan turn.TurnEvent{cap: 256}
 		instructions: instructions
+		workspace:    ws
+		registry:     skills.discover()
 	}
 }
 
-// reconfigure swaps the provider used by subsequent turns. The UI calls it
+pub fn (a &Agent) workspace_path() string {
+	return if a.workspace == '' { os.getwd() } else { a.workspace }
+}
+
+// messages_snapshot returns a copy of the model-facing history for
+// persistence; restore_messages replaces it. Reasoning never appears here.
+pub fn (a &Agent) messages_snapshot() []provider.ChatMessage {
+	return a.messages.clone()
+}
+
+pub fn (mut a Agent) restore_messages(messages []provider.ChatMessage) {
+	a.messages = messages.clone()
+}
+
+// exec_context binds tool execution to this agent's workspace and registry.
+fn (a &Agent) exec_context(registry skills.Registry) tools.ExecContext {
+	return tools.ExecContext{
+		workspace: a.workspace_path()
+		registry:  registry
+	}
+}
+
+// reconfigure swaps the provider used by subsequent turns. Callers invoke it
 // only while idle, so no turn can observe a half-updated backend.
 pub fn (mut a Agent) reconfigure(cfg config.Config) {
 	a.cfg = cfg
 	a.chatter = provider.new_provider(cfg)
-	a.instructions = load_instructions(os.join_path(os.getwd(), 'AGENTS.md')) or {
+	a.instructions = load_instructions(os.join_path(a.workspace_path(), 'AGENTS.md')) or {
 		cfg.logger.warn('${err}; continuing without project instructions')
 		a.instructions
 	}
@@ -301,14 +337,15 @@ pub fn (mut a Agent) run_turn_with_skills(user_input string, mode Mode, selected
 
 pub fn (mut a Agent) run_turn_with_refs(user_input string, mode Mode, selected_skills []string, selected_files []string) TurnResult {
 	return a.run_turn_with_registry_refs(user_input, mode, selected_skills, selected_files,
-		skills.discover())
+		a.registry)
 }
 
 fn (mut a Agent) run_turn_with_registry(user_input string, mode Mode, selected_skills []string, registry skills.Registry) TurnResult {
 	return a.run_turn_with_registry_refs(user_input, mode, selected_skills, [], registry)
 }
 
-fn (mut a Agent) run_turn_with_registry_refs(user_input string, mode Mode, selected_skills []string, selected_files []string, registry skills.Registry) TurnResult {
+pub fn (mut a Agent) run_turn_with_registry_refs(user_input string, mode Mode, selected_skills []string, selected_files []string, registry skills.Registry) TurnResult {
+	ctx := a.exec_context(registry)
 	started := time.now()
 	a.cancel.reset()
 	a.cfg.logger.info('turn start mode=${mode} chars=${user_input.len} history=${a.messages.len} max_steps=${a.cfg.max_steps}')
@@ -358,7 +395,7 @@ fn (mut a Agent) run_turn_with_registry_refs(user_input string, mode Mode, selec
 		args := json2.encode({
 			'path': path
 		})
-		result := tools.read_reference(path)
+		result := tools.read_reference_ctx(ctx, path)
 		a.preload_tool(mut steps, 'file_${steps.len}', 'read', args, result.content)
 		file_count++
 	}
@@ -460,9 +497,9 @@ fn (mut a Agent) run_turn_with_registry_refs(user_input string, mode Mode, selec
 				args: call.function.arguments
 			})
 			result := if mode == .plan {
-				tools.execute_plan_tool(call)
+				tools.execute_plan_tool_ctx(ctx, call)
 			} else {
-				tools.execute_tool(call)
+				tools.execute_tool_ctx(ctx, call)
 			}
 			failed := tool_result_failed(result.content)
 			if failed {

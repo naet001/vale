@@ -336,6 +336,74 @@ fn test_tool_bash_plan_refuses_unsafe_command() {
 	assert result.content.contains('not allowed')
 }
 
+fn test_execute_tool_ctx_resolves_relative_paths_in_workspace() {
+	dir := temp_test_dir('ctx-relative')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	ctx := ExecContext{
+		workspace: dir
+	}
+	written := execute_tool_ctx(ctx, provider.ToolCall{
+		id:       'call_ctx_write'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'write'
+			arguments: '{"path":"nested/note.txt","content":"ctx contents"}'
+		}
+	})
+	assert written.content.starts_with('wrote ')
+	assert os.read_file(os.join_path(dir, 'nested', 'note.txt')) or { '' } == 'ctx contents'
+
+	read := execute_tool_ctx(ctx, provider.ToolCall{
+		id:       'call_ctx_read'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'read'
+			arguments: '{"path":"nested/note.txt"}'
+		}
+	})
+	assert read.content == 'ctx contents'
+}
+
+fn test_execute_tool_ctx_bash_runs_in_workspace() {
+	dir := temp_test_dir('ctx-bash')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	ctx := ExecContext{
+		workspace: dir
+	}
+	result := execute_tool_ctx(ctx, provider.ToolCall{
+		id:       'call_ctx_bash'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'bash'
+			arguments: '{"command":"pwd"}'
+		}
+	})
+	assert result.content.trim_space() == os.real_path(dir)
+}
+
+fn test_execute_plan_tool_ctx_runs_in_workspace_without_shell() {
+	dir := temp_test_dir('ctx-plan-bash')
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	ctx := ExecContext{
+		workspace: dir
+	}
+	result := execute_plan_tool_ctx(ctx, provider.ToolCall{
+		id:       'call_ctx_plan'
+		typ:      'function'
+		function: provider.FunctionCall{
+			name:      'bash'
+			arguments: '{"command":"pwd"}'
+		}
+	})
+	assert result.content.trim_space() == os.real_path(dir)
+}
+
 fn test_execute_plan_tool_gates_tools() {
 	blocked := execute_plan_tool(provider.ToolCall{
 		id:       'call_plan_write'

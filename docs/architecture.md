@@ -11,8 +11,12 @@ model asks.
 
 | Package / file | Responsibility |
 | --- | --- |
-| `main.v` | Load configuration, create the shared agent, start the TUI |
+| `main.v` | Load configuration, create the shared agent, start the TUI; dispatch `vale daemon …` |
+| `daemon.v` (root `main`) | Daemon lifecycle: `run`/`start`/`stop`/`status`, token and pid files (see [daemon.md](daemon.md)) |
 | `ui.v` (root `main`) | bobatea model: transcript, input editing, spinner, steering, cancellation, color mapping |
+| `wire/` | Shared Client API JSON types and event kinds; imports nothing from vale |
+| `session/` | Session manager: per-session agent/workspace/config, turn state machine, sequenced event log with replay and long-poll |
+| `server/` | HTTP+JSON API over `session/` (see [api.md](api.md)); bearer-token auth |
 | `agent/` | Mode-aware conversation loop, tool execution, events, steering |
 | `provider/` | OpenAI-compatible streaming HTTP client and wire types |
 | `tools/` | `read`, `write`, `edit`, `bash` implementations, schemas, and dispatch |

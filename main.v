@@ -6,7 +6,42 @@ import config
 import logging
 import os
 
+fn print_help() {
+	println(help_text())
+}
+
+fn help_text() string {
+	return 'vale — coding agent
+
+usage:
+  vale                 start the terminal UI
+  vale help            show this help
+  vale daemon <cmd>    manage the daemon (run | start | stop | status)
+
+daemon commands:
+  run                  run the daemon in the foreground
+  start                start the daemon in the background
+  stop                 stop the running daemon
+  status               show whether the daemon is running
+
+environment:
+  VALE_API_KEY, VALE_MODEL, VALE_BASE_URL   provider settings (see config)
+  VALE_DAEMON_ADDR       daemon listen address (default 127.0.0.1:8765)
+  VALE_DAEMON_TOKEN      daemon API token (default: generated token file)
+
+The TUI currently runs its agent in-process; the daemon serves the same
+runtime over HTTP for other frontends (see docs/api.md).'
+}
+
 fn main() {
+	if os.args.len > 1 && os.args[1] == 'daemon' {
+		daemon_main(os.args[2..])
+		return
+	}
+	if os.args.len > 1 && (os.args[1] == 'help' || os.args[1] == '--help' || os.args[1] == '-h') {
+		print_help()
+		return
+	}
 	mut cfg := config.load_config_lenient() or {
 		eprintln('vale: ${err}')
 		exit(1)
