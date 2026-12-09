@@ -14,11 +14,12 @@ vale daemon stop     # POST /v1/admin/shutdown, pid kill as fallback
 ```
 
 The daemon requires a configured provider (the same config the TUI's login
-writes); without one it exits with a message pointing at the login flow.
+writes); without one it exits with a message pointing at the login flow. On
+Windows, `LOCALAPPDATA` must be available unless `XDG_STATE_HOME` is set.
 
 ## State files
 
-Under `$XDG_STATE_HOME/vale/` (`~/.local/state/vale/` fallback):
+Under `$XDG_STATE_HOME/vale/` when set; otherwise `%LOCALAPPDATA%\\vale\\` on Windows or `~/.local/state/vale/` elsewhere. If `LOCALAPPDATA` is unavailable on Windows, daemon state storage is unavailable:
 
 | File | Purpose |
 | --- | --- |

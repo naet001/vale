@@ -3,6 +3,11 @@ module main
 import os
 import time
 
+fn test_daemon_state_dir_windows_fallback_uses_localappdata() {
+	assert daemon_state_dir_from('', 'C:/Users/test/AppData/Local', '/home/test', true) == 'C:/Users/test/AppData/Local/vale'
+	assert daemon_state_dir_from('D:/xdg-state', 'C:/Users/test/AppData/Local', '/home/test', true) == 'D:/xdg-state/vale'
+}
+
 fn test_ensure_token_persists_and_is_stable() {
 	dir := os.join_path(os.temp_dir(), 'vale-daemon-test-${time.now().unix_nano()}')
 	defer {

@@ -14,16 +14,22 @@ import session
 import strconv
 import time
 
-fn daemon_state_dir() string {
-	xdg := os.getenv('XDG_STATE_HOME')
+fn daemon_state_dir_from(xdg string, local_app_data string, home string, windows bool) string {
 	if xdg != '' {
 		return os.join_path(xdg, 'vale')
 	}
-	home := os.home_dir()
+	if windows && local_app_data != '' {
+		return os.join_path(local_app_data, 'vale')
+	}
 	if home == '' {
 		return ''
 	}
 	return os.join_path(home, '.local', 'state', 'vale')
+}
+
+fn daemon_state_dir() string {
+	return daemon_state_dir_from(os.getenv('XDG_STATE_HOME'), os.getenv('LOCALAPPDATA'), os.home_dir(),
+		os.user_os() == 'windows')
 }
 
 fn daemon_addr() string {

@@ -49,9 +49,12 @@ pub fn validate_log_level(raw string, origin string) ! {
 	parse_log_level(raw) or { return error('${origin} ${err}') }
 }
 
-fn log_path_from(xdg_state_home string, home string) string {
+fn log_path_from(xdg_state_home string, local_app_data string, home string, windows bool) string {
 	if xdg_state_home != '' {
 		return os.join_path(xdg_state_home, log_dir_name, log_file_name)
+	}
+	if windows && local_app_data != '' {
+		return os.join_path(local_app_data, log_dir_name, log_file_name)
 	}
 	if home != '' {
 		return os.join_path(home, '.local', 'state', log_dir_name, log_file_name)
@@ -60,7 +63,8 @@ fn log_path_from(xdg_state_home string, home string) string {
 }
 
 fn default_log_path() string {
-	return log_path_from(os.getenv('XDG_STATE_HOME'), os.home_dir())
+	return log_path_from(os.getenv('XDG_STATE_HOME'), os.getenv('LOCALAPPDATA'), os.home_dir(),
+		os.user_os() == 'windows')
 }
 
 // log_preview keeps a log line single-line and bounded. It is used for user

@@ -185,3 +185,10 @@ fn test_providers_path_uses_xdg_config_home() {
 	}
 	assert providers_path() == os.join_path(dir, 'vale', 'providers.toml')
 }
+
+fn test_providers_path_windows_fallback_uses_appdata() {
+	path := providers_path_from('', 'C:/Users/test/AppData/Roaming', '/home/test', true)
+	assert path == 'C:/Users/test/AppData/Roaming/vale/providers.toml'
+	assert providers_path_from('', '', '/home/test', true) == ''
+	assert providers_path_from('', '', '/home/test', false) == os.join_path('/home/test', '.config', 'vale', 'providers.toml')
+}

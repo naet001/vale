@@ -47,16 +47,25 @@ pub mut:
 	providers []ProviderConfig
 }
 
-pub fn providers_path() string {
-	xdg := os.getenv('XDG_CONFIG_HOME')
+fn providers_path_from(xdg string, appdata string, home string, windows bool) string {
 	if xdg != '' {
 		return os.join_path(xdg, config_dir_name, providers_file_name)
 	}
-	home := os.home_dir()
+	if windows && appdata != '' {
+		return os.join_path(appdata, config_dir_name, providers_file_name)
+	}
+	if windows {
+		return ''
+	}
 	if home == '' {
 		return ''
 	}
 	return os.join_path(home, '.config', config_dir_name, providers_file_name)
+}
+
+pub fn providers_path() string {
+	return providers_path_from(os.getenv('XDG_CONFIG_HOME'), os.getenv('APPDATA'), os.home_dir(),
+		os.user_os() == 'windows')
 }
 
 pub fn normalize_reasoning_metadata(metadata ProviderReasoningMetadata) ProviderReasoningMetadata {

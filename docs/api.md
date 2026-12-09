@@ -15,7 +15,7 @@ frontend; there are no per-frontend APIs.
   host or port).
 - Every request except `GET /healthz` requires
   `Authorization: Bearer <token>`. The token comes from `VALE_DAEMON_TOKEN`
-  or the generated file `$XDG_STATE_HOME/vale/token` (mode `0600`).
+  or a generated file under the platform state directory: `$XDG_STATE_HOME/vale/token` when set, `%LOCALAPPDATA%\\vale\\token` on Windows, or `~/.local/state/vale/token` elsewhere (mode `0600`).
 - The daemon binds loopback by default. Never expose it unauthenticated:
   it holds provider credentials and can execute tools.
 

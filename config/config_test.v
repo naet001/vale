@@ -252,6 +252,21 @@ fn test_config_path_uses_xdg_config_home() {
 	assert config_path() == os.join_path(dir, 'vale', 'config.toml')
 }
 
+fn test_config_path_windows_fallback_uses_appdata() {
+	path := config_path_from('', 'C:/Users/test/AppData/Roaming', '/home/test', true)
+	assert path == 'C:/Users/test/AppData/Roaming/vale/config.toml'
+	assert config_path_from('', '', '/home/test', false) == os.join_path('/home/test', '.config', 'vale', 'config.toml')
+}
+
+fn test_config_path_xdg_precedes_windows_appdata() {
+	path := config_path_from('D:/xdg', 'C:/Users/test/AppData/Roaming', '/home/test', true)
+	assert path == 'D:/xdg/vale/config.toml'
+}
+
+fn test_config_path_windows_without_appdata_is_unavailable() {
+	assert config_path_from('', '', '/home/test', true) == ''
+}
+
 fn test_config_loads_xdg_file() {
 	clear_config_env()
 	dir := config_temp_dir('xdg-load')

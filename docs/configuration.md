@@ -9,10 +9,10 @@ effort can also be cycled during a run.
 Path:
 
 ```
-${XDG_CONFIG_HOME:-$HOME/.config}/vale/config.toml
+$XDG_CONFIG_HOME/vale/config.toml when set; otherwise `%APPDATA%\\vale\\config.toml` on Windows, or `$HOME/.config/vale/config.toml` elsewhere
 ```
 
-On most Linux systems that is `~/.config/vale/config.toml`.
+On most Linux systems that is `~/.config/vale/config.toml`. On Windows, the fallback is `%APPDATA%\\vale\\config.toml` (typically under `C:\\Users\\<user>\\AppData\\Roaming`). An explicit `XDG_CONFIG_HOME` takes precedence on all platforms. If `APPDATA` is unavailable on Windows, config discovery returns no path rather than using the Unix-style fallback.
 
 ```toml
 model = "gpt-4o-mini"
@@ -26,7 +26,8 @@ reasoning_effort_levels = ["low", "medium", "high"]
 ```
 
 All keys are optional. A missing file is normal: vale runs with environment
-variables and defaults. Vale creates or updates the config file when the user
+variables and defaults. On Windows, `%APPDATA%` must be available unless
+`XDG_CONFIG_HOME` is explicitly set. Vale creates or updates the config file when the user
 cycles reasoning effort with Alt+Tab; other settings are left unchanged. It does
 not look for a project-local config file.
 
@@ -85,7 +86,7 @@ Each setting is resolved independently. Effort cycles with Alt+Tab (the key modi
 | `base_url` | `VALE_BASE_URL` | file `base_url` | built-in default |
 | `max_steps` | `VALE_MAX_STEPS` | file `max_steps` | `500` |
 | `log_level` | `VALE_LOG_LEVEL` | file `log_level` | `info` |
-| `log_file` | `VALE_LOG_FILE` | file `log_file` | XDG state path |
+| `log_file` | `VALE_LOG_FILE` | file `log_file` | platform state path (XDG, Windows LocalAppData, or home fallback) |
 | `reasoning_effort` | saved interactive override | `VALE_REASONING_EFFORT` | file value, then `medium` |
 
 `reasoning_effort_levels` defaults to `["low", "medium", "high"]`. Entries are trimmed and blank or duplicate values are removed while preserving order. If the resulting list is empty, startup fails.
@@ -126,7 +127,7 @@ export VALE_MODEL=gpt-4o-mini
 ./vale
 ```
 
-Or put the same values in `~/.config/vale/config.toml`.
+Or put the same values in the platform config file path described above.
 
 ## Other OpenAI-compatible servers
 
@@ -153,14 +154,7 @@ vale's read/write/edit/bash loop.
 
 vale writes diagnostics to a file because stderr would interfere with the TUI.
 
-Default path:
-
-```
-${XDG_STATE_HOME:-$HOME/.local/state}/vale/vale.log
-```
-
-On most Linux systems that is `~/.local/state/vale/vale.log`. `VALE_LOG_FILE` or
-`log_file` overrides it; a leading `~` is expanded to the home directory.
+Default path: `$XDG_STATE_HOME/vale/vale.log` when set; otherwise `%LOCALAPPDATA%\\vale\\vale.log` on Windows or `$HOME/.local/state/vale/vale.log` elsewhere. `VALE_LOG_FILE` or `log_file` overrides it; a leading `~` is expanded to the home directory.
 
 ```toml
 log_level = "debug"

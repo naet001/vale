@@ -43,11 +43,14 @@ fn test_parse_log_level() {
 }
 
 fn test_log_path_resolution() {
-	assert log_path_from('/tmp/state', '/home/user') == os.join_path('/tmp/state', 'vale',
+	assert log_path_from('/tmp/state', '', '/home/user', false) == os.join_path('/tmp/state', 'vale',
 		'vale.log')
-	assert log_path_from('', '/home/user') == os.join_path('/home/user', '.local', 'state', 'vale',
+	assert log_path_from('', '', '/home/user', false) == os.join_path('/home/user', '.local', 'state', 'vale',
 		'vale.log')
-	assert log_path_from('', '') == os.join_path(os.temp_dir(), 'vale.log')
+	assert log_path_from('', '', '', false) == os.join_path(os.temp_dir(), 'vale.log')
+	assert log_path_from('', 'C:/Users/test/AppData/Local', '/home/user', true) == 'C:/Users/test/AppData/Local/vale/vale.log'
+	assert log_path_from('/xdg/state', 'C:/Users/test/AppData/Local', '/home/user', true) == '/xdg/state/vale/vale.log'
+	assert log_path_from('', '', '/home/user', true) == os.join_path('/home/user', '.local', 'state', 'vale', 'vale.log')
 }
 
 fn test_log_preview_escapes_and_truncates() {

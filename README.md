@@ -70,7 +70,7 @@ OpenAI-compatible server; the default is `https://api.openai.com/v1`.
 ## Configuration
 
 Instead of environment variables, put values in
-`$XDG_CONFIG_HOME/vale/config.toml` (usually `~/.config/vale/config.toml`):
+`$XDG_CONFIG_HOME/vale/config.toml` when set; otherwise `%APPDATA%\vale\config.toml` on Windows or `~/.config/vale/config.toml` elsewhere:
 
 ```toml
 model = "gpt-4o-mini"
@@ -81,7 +81,9 @@ log_level = "info"
 ```
 
 All file keys are optional; anything not set in the file falls back to the
-environment or a default. Environment variables override the file per field,
+environment or a default. XDG paths take precedence; Windows uses `%APPDATA%` for
+configuration and `%LOCALAPPDATA%` for logs and daemon state when the XDG
+variables are unset. Environment variables override the file per field,
 except `OPENAI_API_KEY`, which is only a fallback when neither `VALE_API_KEY`
 nor the file's `api_key` is set. A missing file is fine. If the file contains an
 API key, restrict it with `chmod 600 ~/.config/vale/config.toml`. See
@@ -92,7 +94,7 @@ API key, restrict it with `chmod 600 ~/.config/vale/config.toml`. See
 Logs go to a file because the TUI owns the terminal:
 
 ```sh
-tail -f "${XDG_STATE_HOME:-$HOME/.local/state}/vale/vale.log"
+# Default: $XDG_STATE_HOME/vale/vale.log; on Windows without XDG_STATE_HOME: %LOCALAPPDATA%\vale\vale.log
 ```
 
 - `VALE_LOG_LEVEL` or `log_level` sets `off`, `error`, `warn`, `info` (default),
