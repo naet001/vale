@@ -1,6 +1,7 @@
 # Binaries for programs and plugins
 main
 vale
+vale-daemon
 *.exe
 *.exe~
 *.so
