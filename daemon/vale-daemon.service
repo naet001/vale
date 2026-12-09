@@ -1,0 +1,31 @@
+# vale-daemon — personal assistant daemon (systemd --user unit).
+#
+# Install:
+#   v -prod -o ~/.local/bin/vale-daemon ./daemon
+#   cp daemon/vale-daemon.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now vale-daemon
+#   loginctl enable-linger "$USER"   # keep it alive after logout
+#
+# SQLite is compiled in via the amalgamation
+# (`v vlib/db/sqlite/install_thirdparty_sqlite.vsh` once per V install),
+# so there are no host library dependencies beyond libc.
+[Unit]
+Description=Vale personal assistant daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/vale-daemon
+Restart=on-failure
+RestartSec=3
+# State (SQLite DB + bearer token) lives in XDG_STATE_HOME/vale by default;
+# override with VALE_DB / VALE_DAEMON_TOKEN / VALE_DAEMON_ADDR below if needed.
+Environment=VALE_DAEMON_ADDR=127.0.0.1:8765
+Environment=VALE_WORKERS=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

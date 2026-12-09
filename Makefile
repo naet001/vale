@@ -15,10 +15,10 @@ V      ?= v
 BIN    ?= vale
 PREFIX ?= $(HOME)/.local
 
-PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files ./wire ./session ./server
-SRCS ?= main.v ui.v login.v daemon.v theme.v logging config turn provider tools agent render commands skills shell files wire session server
+PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files ./wire ./session ./server ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api
+SRCS ?= main.v ui.v login.v daemon.v theme.v logging config turn provider tools agent render commands skills shell files wire session server daemon
 
-.PHONY: all build run test fmt prod install clean help
+.PHONY: all build run test fmt prod install clean help daemon
 
 all: build
 
@@ -27,6 +27,12 @@ build:
 
 run: prod
 	./$(BIN)
+
+# Personal-assistant daemon (daemon/, see docs/daemon2.md). Requires the
+# SQLite amalgamation once per V install:
+#   v vlib/db/sqlite/install_thirdparty_sqlite.vsh
+daemon:
+	$(V) -prod -o vale-daemon ./daemon
 
 test:
 	$(V) test *.v $(PKGS)
@@ -50,6 +56,7 @@ help:
 	@echo "  all    build the debug binary (default)"
 	@echo "  build  build the debug binary"
 	@echo "  run    build, then run the TUI"
+	@echo "  daemon build the personal-assistant daemon binary (vale-daemon)"
 	@echo "  test   run the root and package test suites"
 	@echo "  fmt    format every source file"
 	@echo "  prod   build an optimized binary with -prod"
