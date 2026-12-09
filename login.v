@@ -173,33 +173,33 @@ fn visible_login_text(text string, cursor int, width int) (string, int) {
 
 fn login_title_color() bobatea.Color {
 	return bobatea.Color{
-		r: 230
-		g: 230
+		r: 226
+		g: 228
 		b: 230
 	}
 }
 
 fn login_dim_color() bobatea.Color {
 	return bobatea.Color{
-		r: 145
-		g: 145
-		b: 145
+		r: 119
+		g: 126
+		b: 133
 	}
 }
 
 fn login_accent_color() bobatea.Color {
 	return bobatea.Color{
-		r: 240
-		g: 200
-		b: 90
+		r: 130
+		g: 145
+		b: 138
 	}
 }
 
 fn login_error_color() bobatea.Color {
 	return bobatea.Color{
-		r: 235
-		g: 120
-		b: 120
+		r: 186
+		g: 138
+		b: 138
 	}
 }
 
@@ -807,13 +807,13 @@ fn (app &App) login_status() string {
 fn (mut app App) draw_login_provider_row(mut ctx bobatea.Context, y int, text string, width int, selected bool) {
 	if selected {
 		bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{
-			r: 55
-			g: 62
-			b: 76
+			r: 52
+			g: 56
+			b: 61
 		}, bobatea.Color{
-			r: 245
-			g: 245
-			b: 245
+			r: 226
+			g: 228
+			b: 230
 		}, pad_right(text, width))
 		ctx.reset_bg_color()
 		ctx.reset_color()
