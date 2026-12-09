@@ -1872,7 +1872,7 @@ fn (mut app App) draw_mention_palette(mut ctx bobatea.Context, separator_y int, 
 	for i in 0 .. rows {
 		y := top + i
 		if matches.len == 0 {
-			ctx.set_color(bobatea.Color{ r: 130, g: 145, b: 138 })
+			ctx.set_color(ashen_green_light())
 			message := if app.files_loading {
 				'loading project files…'
 			} else {
@@ -1894,12 +1894,12 @@ fn (mut app App) draw_mention_palette(mut ctx bobatea.Context, separator_y int, 
 		}
 		text = clip_to_width(text, body_width)
 		if idx == selected {
-			bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{ r: 52, g: 56, b: 61 },
-				bobatea.Color{ r: 226, g: 228, b: 230 }, pad_right(text, body_width))
+			bobatea.paint_text_on_background(mut ctx, 1, y, ashen_g8(),
+				ashen_g0(), pad_right(text, body_width))
 			ctx.reset_bg_color()
 			ctx.reset_color()
 		} else {
-			ctx.set_color(bobatea.Color{ r: 119, g: 126, b: 133 })
+			ctx.set_color(ashen_g5())
 			ctx.draw_text(1, y, text)
 			ctx.reset_color()
 		}
@@ -1942,12 +1942,12 @@ fn (mut app App) draw_effort_palette(mut ctx bobatea.Context, separator_y int, w
 		active_note := if effort == current_reasoning_effort(app.cfg) { ' · current' } else { '' }
 		text := clip_to_width('${effort}${default_note}${active_note}${mandatory_note}', body_width)
 		if idx == app.palette_index {
-			bobatea.paint_text_on_background(mut ctx, 1, top + i, bobatea.Color{ r: 52, g: 56, b: 61 },
-				bobatea.Color{ r: 226, g: 228, b: 230 }, pad_right(text, body_width))
+			bobatea.paint_text_on_background(mut ctx, 1, top + i, ashen_g8(),
+				ashen_g0(), pad_right(text, body_width))
 			ctx.reset_bg_color()
 			ctx.reset_color()
 		} else {
-			ctx.set_color(bobatea.Color{ r: 119, g: 126, b: 133 })
+			ctx.set_color(ashen_g5())
 			ctx.draw_text(1, top + i, text)
 			ctx.reset_color()
 		}
@@ -1999,7 +1999,7 @@ fn (mut app App) draw_palette(mut ctx bobatea.Context, separator_y int, width in
 	for i in 0 .. rows {
 		y := top + i
 		if matches.len == 0 {
-			ctx.set_color(bobatea.Color{ r: 130, g: 145, b: 138 })
+			ctx.set_color(ashen_green_light())
 			ctx.draw_text(1, y, clip_to_width('no matching commands', body_width))
 			ctx.reset_color()
 			continue
@@ -2017,12 +2017,12 @@ fn (mut app App) draw_palette(mut ctx bobatea.Context, separator_y int, width in
 		}
 		text := clip_to_width('${label}${cmd.summary}', body_width)
 		if idx == selected {
-			bobatea.paint_text_on_background(mut ctx, 1, y, bobatea.Color{ r: 52, g: 56, b: 61 },
-				bobatea.Color{ r: 226, g: 228, b: 230 }, pad_right(text, body_width))
+			bobatea.paint_text_on_background(mut ctx, 1, y, ashen_g8(),
+				ashen_g0(), pad_right(text, body_width))
 			ctx.reset_bg_color()
 			ctx.reset_color()
 		} else {
-			ctx.set_color(bobatea.Color{ r: 119, g: 126, b: 133 })
+			ctx.set_color(ashen_g5())
 			ctx.draw_text(1, y, text)
 			ctx.reset_color()
 		}
@@ -2038,28 +2038,16 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		return
 	}
 
-	ctx.set_color(bobatea.Color{
-		r: 226
-		g: 228
-		b: 230
-	})
+	ctx.set_color(ashen_g0())
 	ctx.draw_text(1, 0, 'vale')
 	ctx.reset_color()
 
 	mode_color := if app.login.active {
 		login_accent_color()
 	} else if app.mode == .plan {
-		bobatea.Color{
-			r: 174
-			g: 180
-			b: 186
-		}
+		ashen_blue()
 	} else {
-		bobatea.Color{
-			r: 130
-			g: 145
-			b: 138
-		}
+		ashen_green_light()
 	}
 	mode_label := if app.login.active {
 		'[LOGIN]'
@@ -2072,30 +2060,18 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	ctx.draw_text(7, 0, mode_label)
 	ctx.reset_color()
 
-	ctx.set_color(bobatea.Color{
-		r: 119
-		g: 126
-		b: 133
-	})
+	ctx.set_color(ashen_g5())
 	header_model := if app.cfg.model == '' { 'model: -' } else { 'model: ${app.cfg.model}' }
 	ctx.draw_text(15, 0, '${header_model} · effort: ${current_reasoning_effort(app.cfg)}')
 	ctx.reset_color()
 
-	ctx.set_color(bobatea.Color{
-		r: 52
-		g: 56
-		b: 61
-	})
+	ctx.set_color(ashen_g8())
 	ctx.draw_text(0, 1, '─'.repeat(width))
 	if app.login.active {
 		ctx.draw_text(0, height - 2, '─'.repeat(width))
 		ctx.reset_color()
 		cursor_x, cursor_y, has_cursor := app.draw_login(mut ctx, width, height)
-		ctx.set_color(bobatea.Color{
-			r: 119
-			g: 126
-			b: 133
-		})
+		ctx.set_color(ashen_g5())
 		ctx.draw_text(1, height - 1, clip_to_width(app.login_status(), width - 1))
 		ctx.reset_color()
 		if has_cursor {
@@ -2115,11 +2091,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	separator_y := height - 2 - input_rows
 	transcript_visible := separator_y - 2
 
-	ctx.set_color(bobatea.Color{
-		r: 52
-		g: 56
-		b: 61
-	})
+	ctx.set_color(ashen_g8())
 	if separator_y > 1 {
 		ctx.draw_text(0, separator_y, '─'.repeat(width))
 	}
@@ -2145,18 +2117,14 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 		}
 		line := lines[idx]
 		if line.batch_gutter {
-			ctx.set_color(bobatea.Color{
-				r: 52
-				g: 56
-				b: 61
-			})
+			ctx.set_color(ashen_g8())
 			ctx.draw_text(1, 2 + i, '│')
 			ctx.reset_color()
 		}
 		is_hovered := line.kind == .tool && line.line_idx == app.hover_tool_idx
 		if line.runs.len > 0 {
 			ctx.set_color(if is_hovered {
-				bobatea.Color{ r: 201, g: 208, b: 214 }
+				ashen_g2()
 			} else {
 				color_for(line.kind)
 			})
@@ -2180,7 +2148,7 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 			}
 		} else {
 			ctx.set_color(if is_hovered {
-				bobatea.Color{ r: 201, g: 208, b: 214 }
+				ashen_g2()
 			} else {
 				color_for(line.kind)
 			})
@@ -2194,22 +2162,14 @@ pub fn (mut app App) view(mut ctx bobatea.Context) {
 	}
 
 	input_y := separator_y + 1
-	ctx.set_color(bobatea.Color{
-		r: 130
-		g: 145
-		b: 138
-	})
+	ctx.set_color(ashen_green_light())
 	ctx.draw_text(1, input_y, '>')
 	ctx.reset_color()
 	for i, row in visible_rows {
 		ctx.draw_text(3, input_y + i, row)
 	}
 
-	ctx.set_color(bobatea.Color{
-		r: 119
-		g: 126
-		b: 133
-	})
+	ctx.set_color(ashen_g5())
 	status_mode := mode_name(if app.busy { app.turn_mode } else { app.mode })
 	effort_str := current_reasoning_effort(app.cfg)
 	shell_note := if app.shell_running { ' · shell running' } else { '' }
@@ -2407,12 +2367,12 @@ fn wrap_text(text string, width int) []string {
 
 fn md_style_color(style render.MdStyle) bobatea.Color {
 	return match style {
-		.heading, .strong { bobatea.Color{ r: 201, g: 208, b: 214 } }
-		.emphasis { bobatea.Color{ r: 174, g: 180, b: 186 } }
-		.code { bobatea.Color{ r: 174, g: 180, b: 186 } }
-		.link { bobatea.Color{ r: 130, g: 145, b: 138 } }
-		.struck, .dim { bobatea.Color{ r: 119, g: 126, b: 133 } }
-		.plain { bobatea.Color{ r: 226, g: 228, b: 230 } }
+		.heading, .strong { ashen_g2() }
+		.emphasis { ashen_g3() }
+		.code { ashen_g3() }
+		.link { ashen_blue() }
+		.struck, .dim { ashen_g5() }
+		.plain { ashen_g0() }
 	}
 }
 
@@ -2426,15 +2386,15 @@ fn md_style_has_strikethrough(style render.MdStyle) bool {
 
 fn color_for(kind LineKind) bobatea.Color {
 	return match kind {
-		.user { bobatea.Color{ r: 174, g: 180, b: 186 } }
-		.assistant { bobatea.Color{ r: 226, g: 228, b: 230 } }
-		.thinking { bobatea.Color{ r: 174, g: 180, b: 186 } }
-		.reasoning { bobatea.Color{ r: 119, g: 126, b: 133 } }
-		.tool { bobatea.Color{ r: 130, g: 145, b: 138 } }
-		.tool_output { bobatea.Color{ r: 119, g: 126, b: 133 } }
-		.shell { bobatea.Color{ r: 130, g: 145, b: 138 } }
-		.shell_output { bobatea.Color{ r: 174, g: 180, b: 186 } }
-		.error { bobatea.Color{ r: 186, g: 138, b: 138 } }
-		.info { bobatea.Color{ r: 119, g: 126, b: 133 } }
+		.user { ashen_g3() }
+		.assistant { ashen_g0() }
+		.thinking { ashen_g3() }
+		.reasoning { ashen_g5() }
+		.tool { ashen_green_light() }
+		.tool_output { ashen_g5() }
+		.shell { ashen_green_light() }
+		.shell_output { ashen_g3() }
+		.error { ashen_red_glowing() }
+		.info { ashen_g5() }
 	}
 }
