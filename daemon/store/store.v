@@ -76,11 +76,12 @@ pub mut:
 
 pub struct Event {
 pub:
-	seq  i64
-	run  string
-	kind string
-	text string
-	ts   i64
+	seq   i64
+	run   string
+	convo string
+	kind  string
+	text  string
+	ts    i64
 }
 
 fn now_ms() i64 {
@@ -570,7 +571,7 @@ pub fn (mut s Store) events_after(after i64, limit int) !([]Event, i64) {
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	n := if limit > 0 { limit } else { 200 }
-	rows := s.db.exec_param_many('SELECT seq,run,kind,text,ts FROM events WHERE seq>? ORDER BY seq ASC LIMIT ?',
+	rows := s.db.exec_param_many("SELECT e.seq,e.run,e.kind,e.text,e.ts,COALESCE(r.conversation,'') AS convo FROM events e LEFT JOIN runs r ON r.id=e.run WHERE e.seq>? ORDER BY e.seq ASC LIMIT ?",
 		[after.str(), n.str()])!
 	mut out := []Event{}
 	mut head := after
@@ -578,11 +579,12 @@ pub fn (mut s Store) events_after(after i64, limit int) !([]Event, i64) {
 		seq := row_int(r, 'seq') or { 0 }
 		head = seq
 		out << Event{
-			seq:  seq
-			run:  row_str(r, 'run')
-			kind: row_str(r, 'kind')
-			text: row_str(r, 'text')
-			ts:   row_int(r, 'ts') or { 0 }
+			seq:   seq
+			run:   row_str(r, 'run')
+			convo: row_str(r, 'convo')
+			kind:  row_str(r, 'kind')
+			text:  row_str(r, 'text')
+			ts:    row_int(r, 'ts') or { 0 }
 		}
 	}
 	if out.len == 0 {

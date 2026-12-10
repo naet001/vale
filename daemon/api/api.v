@@ -421,8 +421,24 @@ fn (mut h Handler) facts(req http.Request, parts []string) http.Response {
 fn (mut h Handler) events(req http.Request) http.Response {
 	after := i64(query_int(req.url, 'after', 0))
 	limit := query_int(req.url, 'limit', 200)
-	events, head := h.store.events_after(after, limit) or {
-		return err_resp('internal', '${err}')
+	mut wait_ms := query_int(req.url, 'wait_ms', 0)
+	if wait_ms < 0 {
+		wait_ms = 0
 	}
-	return ok_resp(json2.encode(EventsResp{ events: events, head_seq: head }))
+	if wait_ms > 30000 {
+		wait_ms = 30000
+	}
+	// Long-poll: with wait_ms > 0, hold the request until events appear or
+	// the wait elapses. The stdlib server cannot flush a stream, so this is
+	// the live-update mechanism for frontends (identical replay semantics).
+	deadline := time.now().unix_milli() + i64(wait_ms)
+	for {
+		events, head := h.store.events_after(after, limit) or {
+			return err_resp('internal', '${err}')
+		}
+		if events.len > 0 || wait_ms == 0 || time.now().unix_milli() >= deadline {
+			return ok_resp(json2.encode(EventsResp{ events: events, head_seq: head }))
+		}
+		time.sleep(100 * time.millisecond)
+	}
 }
