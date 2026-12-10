@@ -178,9 +178,28 @@ pub fn (mut app App) init() bobatea.Cmd {
 	return bobatea.no_cmd
 }
 
+// scroll_by moves the transcript offset (positive = back into history).
+// Every scroll input — PgUp/PgDn, arrows, mouse wheel — goes through here so
+// follow-tail semantics stay identical: scrolling up breaks follow, reaching
+// the bottom (offset <= 0) re-engages it.
+fn (mut app App) scroll_by(delta int) {
+	if delta > 0 {
+		app.follow = false
+		app.scroll += delta
+	} else {
+		app.scroll += delta
+		if app.scroll <= 0 {
+			app.scroll = 0
+			app.follow = true
+		}
+	}
+}
+
 pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	mut cmd := bobatea.no_cmd
-	if msg is bobatea.KeyMsg {
+	if msg is bobatea.MouseMsg {
+		app.handle_mouse(msg)
+	} else if msg is bobatea.KeyMsg {
 		cmd = app.handle_key(msg)
 	} else if msg is LoadedMsg {
 		cmd = app.handle_loaded(msg)
@@ -312,6 +331,31 @@ fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
 	})
 }
 
+// handle_mouse routes wheel events over the transcript pane into the same
+// scroll state as PgUp/PgDn. Wheel events elsewhere (sidebar, views other
+// than chat) are ignored.
+fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
+	if msg.action != .scroll_up && msg.action != .scroll_down {
+		return
+	}
+	if app.view != .chat || app.win_width <= 0 {
+		return
+	}
+	mut main_x := 0
+	if app.sidebar {
+		main_x = 28 + 1
+	}
+	input_y := app.win_height - 2
+	if msg.x < main_x || msg.y < 2 || msg.y >= input_y {
+		return
+	}
+	if msg.action == .scroll_up {
+		app.scroll_by(3)
+	} else {
+		app.scroll_by(-3)
+	}
+}
+
 fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	mut key := msg.string()
 	// Some terminals deliver Enter as a raw CR/LF rune instead of the
@@ -383,28 +427,16 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			app.cursor = app.input.len
 		}
 		'page_up' {
-			app.follow = false
-			app.scroll += 10
+			app.scroll_by(10)
 		}
 		'page_down' {
-			app.scroll -= 10
-			if app.scroll <= 0 {
-				app.scroll = 0
-				app.follow = true
-			}
+			app.scroll_by(-10)
 		}
 		'up' {
-			if app.scroll >= 0 {
-				app.follow = false
-				app.scroll += 1
-			}
+			app.scroll_by(1)
 		}
 		'down' {
-			app.scroll -= 1
-			if app.scroll <= 0 {
-				app.scroll = 0
-				app.follow = true
-			}
+			app.scroll_by(-1)
 		}
 		else {
 			if msg.k_type == .runes {

@@ -310,6 +310,32 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			ctx.draw_text(main_x, body_top, 'No conversation yet — type a message and press Enter.')
 			ctx.reset_color()
 		}
+		// Scrollbar: track on the last column, thumb sized/positioned by the
+		// visible window. Drawn after the lines so it cleanly overwrites the
+		// final column instead of reflowing text.
+		if lines.len > body_h {
+			bar_x := width - 1
+			ctx.set_color(c_dim())
+			for ry in body_top .. body_top + body_h {
+				ctx.draw_text(bar_x, ry, '│')
+			}
+			ctx.reset_color()
+			mut thumb_len := body_h * body_h / lines.len
+			if thumb_len < 1 {
+				thumb_len = 1
+			}
+			max_start := lines.len - body_h
+			mut thumb_top := body_top + body_h - thumb_len
+			if max_start > 0 {
+				ratio := f64(start_line) / f64(max_start)
+				thumb_top = body_top + int(ratio * f64(body_h - thumb_len))
+			}
+			ctx.set_color(c_accent())
+			for ry in thumb_top .. thumb_top + thumb_len {
+				ctx.draw_text(bar_x, ry, '█')
+			}
+			ctx.reset_color()
+		}
 		// Inline approval banner.
 		approval_run, approval_pending := app.st.pending_approval_for(app.st.active)
 		if approval_run != '' {
