@@ -7,8 +7,8 @@
 # `tui/` is a `main` package importing bobatea. V 0.5.2's test runner rejects
 # tests for a subpackage that imports bobatea (bobatea's nested
 # `lib/term/ui` module causes a duplicate `C.termios` declaration), so all
-# testable logic lives in bobatea-free subpackages (`tui/client`, `tui/state`)
-# and `tui/` itself carries no tests. `render/` likewise has no bobatea
+# testable logic lives in bobatea-free subpackages (`tui/client`, `tui/state`,
+# `tui/palette`) and `tui/` itself carries no tests. `render/` likewise has no bobatea
 # dependency and is a normal package.
 #
 # The daemon needs the SQLite amalgamation once per V install:
@@ -17,7 +17,7 @@
 V      ?= v
 PREFIX ?= $(HOME)/.local
 
-PKGS ?= ./logging ./config ./turn ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
+PKGS ?= ./logging ./config ./turn ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state ./tui/palette
 SRCS ?= logging config turn provider tools render skills daemon tui
 
 .PHONY: all build run test fmt prod install clean help daemon tui
