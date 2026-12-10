@@ -122,6 +122,19 @@ fn test_escape_sequence_parses_shift_enter_reports() {
 	assert modify_other_keys_event.modifiers.has(.shift)
 }
 
+// SGR wheel buttons: 64 is wheel up, 65 is wheel down (xterm mouse tracking)
+fn test_escape_sequence_parses_sgr_wheel_directions() {
+	up_event, _ := escape_sequence('\x1b[<64;10;5M')
+	assert up_event.typ == .mouse_scroll
+	assert up_event.direction == .up
+	assert up_event.x == 10 && up_event.y == 5
+
+	down_event, _ := escape_sequence('\x1b[<65;10;5M')
+	assert down_event.typ == .mouse_scroll
+	assert down_event.direction == .down
+	assert down_event.x == 10 && down_event.y == 5
+}
+
 fn test_parse_cursor_position_rejects_anything_but_a_report() {
 	for s in ['', 'x', '\033', '\033[', '\033[R', '\033[45R', '\033[;70R', '\033[45;R', '\033[45;70',
 		'\033[1;2;3R', '\033[A', 'hello'] {

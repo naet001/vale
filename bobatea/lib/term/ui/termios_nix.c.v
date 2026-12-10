@@ -811,7 +811,9 @@ fn escape_sequence(buf_ string) (&Event, int) {
 				}, end
 			}
 			64...95 {
-				direction := if typ & 1 == 0 { Direction.down } else { Direction.up }
+				// SGR wheel buttons: 64 is wheel up, 65 is wheel down; the
+				// low bit is the direction, higher bits carry modifiers/buttons.
+				direction := if typ & 1 == 0 { Direction.up } else { Direction.down }
 				return &Event{
 					typ:       .mouse_scroll
 					x:         x
