@@ -49,7 +49,7 @@ prod: build
 install: build
 	install -d "$(DESTDIR)$(PREFIX)/bin"
 	install -m 755 vale-daemon "$(DESTDIR)$(PREFIX)/bin/vale-daemon"
-	install -m 755 vale-tui "$(DESTDIR)$(PREFIX)/bin/vale-tui"
+	install -m 755 vale-tui "$(DESTDIR)$(PREFIX)/bin/vale"
 
 clean:
 	rm -f vale vale-daemon vale-tui
