@@ -67,6 +67,15 @@ fn test_set_messages_replaces_history() {
 	assert blocks[1].kind == .assistant
 }
 
+fn test_set_conversations_does_not_pick_active() {
+	mut s := new_state()
+	s.set_conversations([
+		client.Conversation{ id: 'a', cwd: '/proj' },
+	])
+	// Startup freshness: loading the list must not resume a conversation.
+	assert s.active == ''
+}
+
 fn test_conversations_for_cwd() {
 	mut s := new_state()
 	s.set_conversations([

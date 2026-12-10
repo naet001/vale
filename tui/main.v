@@ -6,9 +6,9 @@ module main
 // systemd with or without this frontend attached.
 
 import bobatea
-import os
 import time
 import tui.client
+import tui.palette
 import tui.state
 
 enum ViewKind {
@@ -19,6 +19,10 @@ enum ViewKind {
 	help
 }
 
+// palette_max_rows caps how many palette entries are visible at once; the
+// same value is the PgUp/PgDn page size while a palette is open.
+const palette_max_rows = 8
+
 pub struct App {
 pub mut:
 	cl           &client.Client
@@ -27,9 +31,9 @@ pub mut:
 	cursor       int
 	view         ViewKind = .chat
 	cwd          string
-	picker_open  bool
-	picker_sel   int
-	picker_all   bool
+	resume_open  bool
+	palette_sel  int
+	palette_all  bool
 	doctor_lines []string
 	scroll       int
 	follow       bool = true
@@ -363,89 +367,324 @@ fn (mut app App) submit() bobatea.Cmd {
 	})
 }
 
-// handle_command dispatches slash commands typed in the input. Commands are
-// local TUI actions; they are never sent to the daemon as chat messages.
-fn (mut app App) handle_command(text string) bobatea.Cmd {
-	cmd := text.split(' ')[0].to_lower()
-	match cmd {
-		'/new' {
+// command_query returns the text after a leading slash while the command
+// palette is open: chat view, input starting with `/`, and no whitespace
+// anywhere (a space means the user is typing a command the normal way, or
+// prose). Multi-word input is an ordinary message/command line, not a query.
+fn (app &App) command_query() ?string {
+	if app.view != .chat || app.resume_open || app.input.len == 0 || app.input[0] != `/` {
+		return none
+	}
+	for r in app.input {
+		if r == ` ` || r == `\t` || r == `\n` || r == `\r` {
+			return none
+		}
+	}
+	return app.input[1..].string()
+}
+
+fn (app &App) command_palette_open() bool {
+	return app.command_query() != none
+}
+
+fn (app &App) palette_open() bool {
+	return app.resume_open || app.command_palette_open()
+}
+
+fn (app &App) command_matches() []palette.Command {
+	query := app.command_query() or { return []palette.Command{} }
+	return palette.filter_commands(query)
+}
+
+// resume_list is the conversation picker contents: exact-cwd conversations
+// (or all of them when palette_all is set) fuzzy-filtered by the composer
+// text, best match first.
+fn (app &App) resume_list() []client.Conversation {
+	scoped := app.st.conversations_for_cwd(app.cwd, app.palette_all)
+	return palette.filter_conversations(app.input.string().trim_space(), scoped)
+}
+
+fn (mut app App) clamp_palette_sel(list_len int) int {
+	if list_len <= 0 {
+		app.palette_sel = 0
+		return 0
+	}
+	if app.palette_sel < 0 {
+		app.palette_sel = 0
+	}
+	if app.palette_sel >= list_len {
+		app.palette_sel = list_len - 1
+	}
+	return app.palette_sel
+}
+
+fn (mut app App) move_palette(delta int, list_len int) {
+	if list_len <= 0 {
+		app.palette_sel = 0
+		return
+	}
+	mut sel := app.palette_sel + delta
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= list_len {
+		sel = list_len - 1
+	}
+	app.palette_sel = sel
+}
+
+// complete_palette fills the composer with the highlighted command name.
+fn (mut app App) complete_palette() {
+	matches := app.command_matches()
+	if matches.len == 0 {
+		return
+	}
+	sel := app.clamp_palette_sel(matches.len)
+	app.input = ('/${matches[sel].name}').runes()
+	app.cursor = app.input.len
+	app.palette_sel = 0
+}
+
+// submit_palette runs the highlighted command. A bare `/` only completes the
+// highlighted entry (old safety behavior: a stray Enter must not wipe the
+// draft), and with no matches the typed text stays put with a notice.
+fn (mut app App) submit_palette() bobatea.Cmd {
+	query := app.command_query() or { return bobatea.no_cmd }
+	if query.trim_space() == '' {
+		app.complete_palette()
+		return bobatea.no_cmd
+	}
+	matches := app.command_matches()
+	if matches.len == 0 {
+		app.notice = 'unknown command `/${query}` (try /help)'
+		return bobatea.no_cmd
+	}
+	sel := app.clamp_palette_sel(matches.len)
+	name := matches[sel].name
+	app.input = []
+	app.cursor = 0
+	app.palette_sel = 0
+	return app.run_command(name, '')
+}
+
+// handle_command_palette_key handles the keys the command palette owns
+// (arrows, Tab, Enter, Esc, PgUp/PgDn) while it is open. Other keys fall
+// through to normal editing.
+fn (mut app App) handle_command_palette_key(key string) bobatea.Cmd {
+	matches := app.command_matches()
+	match key {
+		'up' {
+			app.move_palette(-1, matches.len)
+		}
+		'down' {
+			app.move_palette(1, matches.len)
+		}
+		'page_up' {
+			app.move_palette(-palette_max_rows, matches.len)
+		}
+		'page_down' {
+			app.move_palette(palette_max_rows, matches.len)
+		}
+		'tab' {
+			app.complete_palette()
+		}
+		'enter' {
+			return app.submit_palette()
+		}
+		'escape' {
+			app.input = []
+			app.cursor = 0
+			app.palette_sel = 0
+		}
+		else {}
+	}
+	return bobatea.no_cmd
+}
+
+// open_resume enters resume mode: the composer becomes the search field
+// (prefilled with query), scoped to conversations from this directory.
+// The highlight starts on the active conversation when it is in the list.
+fn (mut app App) open_resume(query string) {
+	app.resume_open = true
+	app.palette_all = false
+	app.view = .chat
+	app.input = query.trim_space().runes()
+	app.cursor = app.input.len
+	app.palette_sel = 0
+	list := app.resume_list()
+	for i, c in list {
+		if c.id == app.st.active {
+			app.palette_sel = i
+			break
+		}
+	}
+}
+
+fn (mut app App) close_resume() {
+	app.resume_open = false
+	app.palette_sel = 0
+}
+
+// handle_resume_key handles keys while the resume picker is open. Navigation
+// and scope keys are the picker's; everything else is ordinary composer
+// editing (typing filters, backspace edits the query). Notably `a`/`k`/`j`
+// are plain search characters here, and y/n never answer approvals.
+fn (mut app App) handle_resume_key(key string, msg bobatea.KeyMsg) bobatea.Cmd {
+	list := app.resume_list()
+	match key {
+		'escape' {
+			app.close_resume()
+			app.input = []
+			app.cursor = 0
+		}
+		'enter' {
+			if list.len == 0 {
+				return bobatea.no_cmd
+			}
+			sel := app.clamp_palette_sel(list.len)
+			conv := list[sel]
+			app.close_resume()
+			app.input = []
+			app.cursor = 0
+			app.st.set_active(conv.id)
+			app.view = .chat
+			app.follow = true
+			app.scroll = 0
+			return app.messages_cmd(conv.id)
+		}
+		'tab' {
+			app.palette_all = !app.palette_all
+			app.palette_sel = 0
+		}
+		'up' {
+			app.move_palette(-1, list.len)
+		}
+		'down' {
+			app.move_palette(1, list.len)
+		}
+		'page_up' {
+			app.move_palette(-palette_max_rows, list.len)
+		}
+		'page_down' {
+			app.move_palette(palette_max_rows, list.len)
+		}
+		else {
+			return app.handle_edit_key(key, msg)
+		}
+	}
+	return bobatea.no_cmd
+}
+
+// handle_edit_key is plain composer editing (text changes, cursor motion),
+// shared by the normal path and the resume picker. Text changes reset the
+// palette selection, matching the old palette's behavior.
+fn (mut app App) handle_edit_key(key string, msg bobatea.KeyMsg) bobatea.Cmd {
+	match key {
+		'backspace' {
+			if app.cursor > 0 {
+				app.input.delete(app.cursor - 1)
+				app.cursor--
+				app.palette_sel = 0
+			}
+		}
+		'delete' {
+			if app.cursor < app.input.len {
+				app.input.delete(app.cursor)
+				app.palette_sel = 0
+			}
+		}
+		'left' {
+			if app.cursor > 0 {
+				app.cursor--
+			}
+		}
+		'right' {
+			if app.cursor < app.input.len {
+				app.cursor++
+			}
+		}
+		'home' {
+			app.cursor = 0
+		}
+		'end' {
+			app.cursor = app.input.len
+		}
+		else {
+			if msg.k_type == .runes {
+				for r in msg.runes {
+					if r != `\n` && r != `\r` {
+						app.input.insert(app.cursor, r)
+						app.cursor++
+						app.palette_sel = 0
+					}
+				}
+				app.follow = true
+				app.scroll = 0
+			}
+		}
+	}
+	return bobatea.no_cmd
+}
+
+// run_command executes one slash command by name (no leading slash). Commands
+// are local TUI actions; they are never sent to the daemon as chat messages.
+// `arg` is the text after the command word (only /resume uses it, as the
+// picker's initial query).
+fn (mut app App) run_command(name string, arg string) bobatea.Cmd {
+	match name {
+		'new' {
 			app.st.set_active('')
-			app.picker_open = false
+			app.close_resume()
 			app.view = .chat
 			app.follow = true
 			app.scroll = 0
 			app.notice = ''
 		}
-		'/resume' {
-			app.picker_open = true
-			app.picker_sel = 0
-			app.picker_all = false
+		'resume' {
+			app.open_resume(arg)
 			app.view = .chat
 		}
-		'/doctor' {
+		'doctor' {
 			app.view = .doctor
 			app.doctor_lines = []
 			return app.doctor_cmd()
 		}
-		'/schedules' {
+		'schedules' {
 			app.view = .schedules
 			return app.refresh_cmd()
 		}
-		'/facts' {
+		'facts' {
 			app.view = .facts
 			return app.refresh_cmd()
 		}
-		'/help' {
+		'help' {
 			app.view = .help
 		}
-		'/quit' {
+		'quit' {
 			return bobatea.quit()
 		}
 		else {
-			app.notice = 'unknown command `${cmd}` (try /help)'
+			app.notice = 'unknown command `/${name}` (try /help)'
 		}
 	}
 	return bobatea.no_cmd
 }
 
-fn (mut app App) picker_list() []client.Conversation {
-	return app.st.conversations_for_cwd(app.cwd, app.picker_all)
-}
-
-fn (mut app App) handle_picker_key(key string) bobatea.Cmd {
-	list := app.picker_list()
-	match key {
-		'up', 'k' {
-			if app.picker_sel > 0 {
-				app.picker_sel--
-			}
-		}
-		'down', 'j' {
-			if app.picker_sel + 1 < list.len {
-				app.picker_sel++
-			}
-		}
-		'a' {
-			app.picker_all = !app.picker_all
-			app.picker_sel = 0
-		}
-		'enter' {
-			if app.picker_sel < list.len {
-				conv := list[app.picker_sel]
-				app.st.set_active(conv.id)
-				app.picker_open = false
-				app.view = .chat
-				app.follow = true
-				app.scroll = 0
-				return app.messages_cmd(conv.id)
-			}
-		}
-		'escape' {
-			app.picker_open = false
-		}
-		else {}
+// handle_command dispatches a typed slash command line (the Enter path when
+// the palette is closed, e.g. `/resume mig` or `/doctor now`). The first
+// word is the command; the rest is its argument.
+fn (mut app App) handle_command(text string) bobatea.Cmd {
+	trimmed := text.trim_space()
+	word := trimmed.split(' ')[0]
+	mut arg := ''
+	if trimmed.len > word.len {
+		arg = trimmed[word.len..].trim_space()
 	}
-	return bobatea.no_cmd
+	mut name := word.to_lower()
+	if name.starts_with('/') {
+		name = name[1..]
+	}
+	return app.run_command(name, arg)
 }
 
 fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
@@ -463,8 +702,9 @@ fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
 }
 
 // handle_mouse routes wheel events over the transcript pane into the same
-// scroll state as PgUp/PgDn. Wheel events outside the body rows, or in
-// non-chat views, are ignored.
+// scroll state as PgUp/PgDn. While a palette is open the wheel instead moves
+// its selection. Wheel events outside the body rows, or in non-chat views,
+// are ignored.
 fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
 	if msg.action != .scroll_up && msg.action != .scroll_down {
 		return
@@ -474,6 +714,19 @@ fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
 	}
 	input_y := app.win_height - 2
 	if msg.y < 2 || msg.y >= input_y {
+		return
+	}
+	if app.palette_open() {
+		list_len := if app.resume_open {
+			app.resume_list().len
+		} else {
+			app.command_matches().len
+		}
+		if msg.action == .scroll_up {
+			app.move_palette(-3, list_len)
+		} else {
+			app.move_palette(3, list_len)
+		}
 		return
 	}
 	if msg.action == .scroll_up {
@@ -499,8 +752,18 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 		}
 		else {}
 	}
-	if app.picker_open {
-		return app.handle_picker_key(key)
+	// Palettes own their navigation keys ahead of everything else (including
+	// the y/n approval shortcuts and the Esc-returns-to-chat shortcut below).
+	if app.resume_open {
+		return app.handle_resume_key(key, msg)
+	}
+	if app.command_palette_open() {
+		match key {
+			'up', 'down', 'tab', 'enter', 'escape', 'page_up', 'page_down' {
+				return app.handle_command_palette_key(key)
+			}
+			else {}
+		}
 	}
 	if key == 'escape' {
 		app.view = .chat
@@ -522,28 +785,6 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 				return app.submit()
 			}
 		}
-		'backspace' {
-			if app.cursor > 0 {
-				app.input.delete(app.cursor - 1)
-				app.cursor--
-			}
-		}
-		'left' {
-			if app.cursor > 0 {
-				app.cursor--
-			}
-		}
-		'right' {
-			if app.cursor < app.input.len {
-				app.cursor++
-			}
-		}
-		'home' {
-			app.cursor = 0
-		}
-		'end' {
-			app.cursor = app.input.len
-		}
 		'page_up' {
 			app.scroll_by(10)
 		}
@@ -557,16 +798,7 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			app.scroll_by(-1)
 		}
 		else {
-			if msg.k_type == .runes {
-				for r in msg.runes {
-					if r != `\n` && r != `\r` {
-						app.input.insert(app.cursor, r)
-						app.cursor++
-					}
-				}
-				app.follow = true
-				app.scroll = 0
-			}
+			return app.handle_edit_key(key, msg)
 		}
 	}
 	return bobatea.no_cmd

@@ -167,6 +167,176 @@ fn fmt_ms(ms i64) string {
 	return time.unix(ms / 1000).str()
 }
 
+const palette_label_width = 14
+
+fn pad_right(text string, width int) string {
+	w := seg_width(text)
+	if w >= width {
+		return text
+	}
+	return text + ' '.repeat(width - w)
+}
+
+// draw_palette paints the active bottom palette (command mode or resume
+// mode) just above the notice/approval rows, over the transcript's bottom
+// rows. The panel bottom is computed so it never overwrites the notice row
+// (input_y-1) or the two approval-banner rows (input_y-1, input_y-2).
+fn (mut app App) draw_palette(mut ctx bobatea.Context, width int, input_y int) {
+	if !app.palette_open() {
+		return
+	}
+	mut end_y := input_y
+	if app.notice != '' {
+		end_y = input_y - 1
+	}
+	if app.view == .chat {
+		pending_run, _ := app.st.pending_approval_for(app.st.active)
+		if pending_run != '' && end_y > input_y - 2 {
+			end_y = input_y - 2
+		}
+	}
+	body_top := 2
+	avail := end_y - body_top
+	if avail < 1 {
+		return
+	}
+	body_width := width - 1
+	if body_width < 1 {
+		return
+	}
+	if app.resume_open {
+		app.draw_resume_palette(mut ctx, body_width, end_y, avail)
+		return
+	}
+	app.draw_command_palette(mut ctx, body_width, end_y, avail)
+}
+
+fn (mut app App) draw_command_palette(mut ctx bobatea.Context, body_width int, end_y int, avail int) {
+	matches := app.command_matches()
+	mut content_rows := matches.len
+	if matches.len == 0 {
+		content_rows = 1
+	} else if content_rows > palette_max_rows {
+		content_rows = palette_max_rows
+	}
+	if content_rows > avail {
+		content_rows = avail
+	}
+	top := end_y - content_rows
+	if matches.len == 0 {
+		ctx.set_color(c_dim())
+		ctx.draw_text(0, top, 'no matching commands')
+		ctx.reset_color()
+		return
+	}
+	mut selected := app.palette_sel
+	if selected < 0 {
+		selected = 0
+	}
+	if selected >= matches.len {
+		selected = matches.len - 1
+	}
+	mut start := 0
+	if selected >= content_rows {
+		start = selected - content_rows + 1
+	}
+	for i in 0 .. content_rows {
+		idx := start + i
+		if idx >= matches.len {
+			break
+		}
+		y := top + i
+		cmd := matches[idx]
+		label := pad_right('/${cmd.name}', palette_label_width)
+		text := clip('${label}${cmd.summary}', body_width)
+		if idx == selected {
+			bobatea.paint_text_on_background(mut ctx, 0, y, c_text(), col(0x1e, 0x1e, 0x1e),
+				pad_right(text, body_width))
+			ctx.reset_bg_color()
+			ctx.reset_color()
+		} else {
+			ctx.set_color(c_dim())
+			ctx.draw_text(0, y, text)
+			ctx.reset_color()
+		}
+	}
+}
+
+fn (mut app App) draw_resume_palette(mut ctx bobatea.Context, body_width int, end_y int, avail int) {
+	list := app.resume_list()
+	scoped_total := app.st.conversations_for_cwd(app.cwd, app.palette_all).len
+	chrome := 2 // title row + footer hint row
+	mut content_rows := if list.len == 0 { 1 } else { list.len }
+	if content_rows > palette_max_rows {
+		content_rows = palette_max_rows
+	}
+	if content_rows > avail - chrome {
+		content_rows = avail - chrome
+	}
+	if content_rows < 1 {
+		return
+	}
+	panel_h := content_rows + chrome
+	top := end_y - panel_h
+	title := if app.palette_all {
+		'resume — all conversations (tab: this directory) · ${list.len}/${scoped_total}'
+	} else {
+		'resume — ${app.cwd} (tab: all) · ${list.len}/${scoped_total}'
+	}
+	ctx.set_color(c_text())
+	ctx.draw_text(0, top, clip(title, body_width))
+	ctx.reset_color()
+	if list.len == 0 {
+		ctx.set_color(c_dim())
+		ctx.draw_text(0, top + 1, clip('no matching conversations', body_width))
+		ctx.reset_color()
+	} else {
+		mut selected := app.palette_sel
+		if selected < 0 {
+			selected = 0
+		}
+		if selected >= list.len {
+			selected = list.len - 1
+		}
+		mut start := 0
+		if selected >= start + content_rows {
+			start = selected - content_rows + 1
+		}
+		for i in start .. list.len {
+			row := top + 1 + (i - start)
+			if row >= top + 1 + content_rows {
+				break
+			}
+			c := list[i]
+			sel := if i == selected { '▸' } else { ' ' }
+			mark := if c.id == app.st.active { '›' } else { ' ' }
+			mut label := c.title
+			if label == '' {
+				label = c.id
+			}
+			text := clip('${sel}${mark} ${label}   ${c.cwd}   ${fmt_ms(c.created_at)}', body_width)
+			if i == selected {
+				bobatea.paint_text_on_background(mut ctx, 0, row, c_text(), col(0x1e, 0x1e, 0x1e),
+					pad_right(text, body_width))
+				ctx.reset_bg_color()
+				ctx.reset_color()
+			} else {
+				ctx.set_color(c_dim())
+				ctx.draw_text(0, row, text)
+				ctx.reset_color()
+			}
+		}
+	}
+	footer := if app.palette_all {
+		'enter open · tab: this directory · esc cancel'
+	} else {
+		'enter open · tab: all directories · esc cancel'
+	}
+	ctx.set_color(c_dim())
+	ctx.draw_text(0, top + panel_h - 1, clip(footer, body_width))
+	ctx.reset_color()
+}
+
 fn (mut app App) view(mut ctx bobatea.Context) {
 	width := ctx.window_width()
 	height := ctx.window_height()
@@ -253,9 +423,9 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 				break
 			}
 		}
-		if lines.len == 0 && app.st.active == '' {
+		if lines.len == 0 && app.st.active == '' && !app.palette_open() {
 			ctx.set_color(c_dim())
-			ctx.draw_text(main_x, body_top, 'New conversation — type a message, or /resume to continue one.')
+			ctx.draw_text(main_x, body_top, 'new message — type and press enter, or /resume to continue')
 			ctx.reset_color()
 		}
 		// Scrollbar: track on the last column, thumb sized/positioned by the
@@ -372,16 +542,17 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		y++
 		for line in [
 			'/new        start a fresh conversation',
-			'/resume     continue a conversation (a = all directories)',
+			'/resume     continue a conversation (type to search, tab = all directories)',
 			'/doctor     check daemon, database, and provider',
 			'/schedules  list scheduled jobs (read-only)',
 			'/facts      list remembered facts (read-only)',
 			'/help       this list',
 			'/quit       exit',
 			'',
-			'esc         back to chat',
+			'/           command palette: type to filter, arrows select, tab completes, enter runs',
+			'esc         close palette (or back to chat)',
 			'y / n       answer a pending approval (empty input)',
-			'pgup/pgdn   scroll (mouse wheel too)',
+			'pgup/pgdn   scroll (wheel too; wheel/pgup/pgdn move the palette selection while open)',
 		] {
 			if y >= body_top + body_h {
 				break
@@ -401,69 +572,14 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		ctx.reset_color()
 	}
 
-	// Resume picker overlay (above the input, replacing the old sidebar).
-	if app.picker_open {
-		list := app.picker_list()
-		mut panel_h := list.len + 2
-		mut max_panel := input_y - 3
-		if max_panel < 3 {
-			max_panel = 3
-		}
-		if panel_h > max_panel {
-			panel_h = max_panel
-		}
-		if panel_h > 12 {
-			panel_h = 12
-		}
-		if panel_h < 4 {
-			panel_h = 4
-		}
-		top := input_y - panel_h
-		title := if app.picker_all {
-			'resume — all conversations (a: this directory only)'
-		} else {
-			'resume — ${app.cwd} (a: all)'
-		}
-		ctx.set_color(c_text())
-		ctx.draw_text(0, top, clip(title, width - 1))
-		ctx.reset_color()
-		if list.len == 0 {
-			ctx.set_color(c_dim())
-			ctx.draw_text(0, top + 1, '(none — press a for all, esc to cancel)')
-			ctx.reset_color()
-		}
-		shown := panel_h - 2
-		mut start := 0
-		if app.picker_sel >= start + shown {
-			start = app.picker_sel - shown + 1
-		}
-		for i in start .. list.len {
-			row := top + 1 + (i - start)
-			if row >= top + panel_h - 1 {
-				break
-			}
-			c := list[i]
-			sel := if i == app.picker_sel { '▸' } else { ' ' }
-			mark := if c.id == app.st.active { '›' } else { ' ' }
-			mut label := c.title
-			if label == '' {
-				label = c.id
-			}
-			date := fmt_ms(c.created_at)
-			ctx.set_color(if i == app.picker_sel { c_text() } else { c_dim() })
-			ctx.draw_text(0, row, clip('${sel}${mark} ${label}   ${c.cwd}   ${date}', width - 1))
-			ctx.reset_color()
-		}
-		ctx.set_color(c_dim())
-		ctx.draw_text(0, input_y - 1, 'enter open · a toggle · esc cancel')
-		ctx.reset_color()
-	}
+	// Bottom palette (command mode derived from input; resume mode while open).
+	app.draw_palette(mut ctx, width, input_y)
 
 	// Input.
 	ctx.set_color(c_dim())
 	ctx.draw_text(0, input_y, '─'.repeat(width))
 	ctx.reset_color()
-	if app.view == .chat && !app.picker_open {
+	if app.view == .chat {
 		ctx.set_color(c_accent())
 		ctx.draw_text(main_x, input_y + 1, '>')
 		ctx.reset_color()

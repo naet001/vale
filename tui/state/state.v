@@ -55,11 +55,11 @@ pub fn (mut s State) set_connected(v bool) {
 	s.connected = v
 }
 
+// set_conversations replaces the conversation list. It deliberately does
+// not pick an active conversation: every TUI launch starts fresh, and the
+// user selects a conversation explicitly (the /resume picker).
 pub fn (mut s State) set_conversations(list []client.Conversation) {
 	s.conversations = list.clone()
-	if s.active == '' && list.len > 0 {
-		s.active = list[0].id
-	}
 }
 
 pub fn (s &State) conversation(title string, id string) bool {
@@ -92,7 +92,7 @@ pub fn (mut s State) set_active(id string) {
 }
 
 // conversations_for_cwd returns conversations filtered by exact cwd match,
-// or all of them when `all` is set (the /resume picker's `a` toggle).
+// or all of them when `all` is set (the /resume picker's Tab scope toggle).
 pub fn (s &State) conversations_for_cwd(cwd string, all bool) []client.Conversation {
 	mut out := []client.Conversation{}
 	for c in s.conversations {
