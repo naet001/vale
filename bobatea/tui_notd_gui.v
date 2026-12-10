@@ -1205,7 +1205,7 @@ fn (mut ctx TUIContext) flush() {
 		ctx.ref.reset_bg_color()
 	}
 
-	ctx.ref.set_cursor_position(ctx.cursor_pos.x, ctx.cursor_pos.y)
+	ctx.ref.set_cursor_position(ctx.cursor_pos.x + 1, ctx.cursor_pos.y + 1)
 	if ctx.hide_cursor == false {
 		ctx.ref.show_cursor()
 		match ctx.cursor_style {
