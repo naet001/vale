@@ -52,6 +52,12 @@ pub fn all() []Command {
 			keywords: ['memory', 'remember', 'facts', 'list']
 		},
 		Command{
+			name:     'cancel'
+			summary:  'cancel the active run in this conversation'
+			usage:    '/cancel'
+			keywords: ['stop', 'abort', 'run', 'interrupt']
+		},
+		Command{
 			name:     'help'
 			summary:  'show commands and keys'
 			usage:    '/help'

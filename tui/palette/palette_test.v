@@ -19,7 +19,8 @@ fn conv(ids []client.Conversation) []string {
 }
 
 fn test_all_lists_the_commands() {
-	assert names(all()) == ['new', 'resume', 'doctor', 'schedules', 'facts', 'help', 'quit']
+	assert names(all()) == ['new', 'resume', 'doctor', 'schedules', 'facts', 'cancel', 'help',
+		'quit']
 }
 
 fn test_find_returns_a_command_or_none() {
@@ -58,8 +59,8 @@ fn test_fuzzy_score_prefers_prefix_and_compact_matches() {
 }
 
 fn test_filter_empty_query_returns_registry_order() {
-	assert names(filter_commands('')) == ['new', 'resume', 'doctor', 'schedules', 'facts', 'help',
-		'quit']
+	assert names(filter_commands('')) == ['new', 'resume', 'doctor', 'schedules', 'facts', 'cancel',
+		'help', 'quit']
 }
 
 fn test_filter_prefers_direct_name_matches() {

@@ -112,6 +112,7 @@ pub:
 	configured bool
 	model      string
 	base_url   string
+	effort     string
 }
 
 pub struct DoctorResp {
@@ -317,6 +318,17 @@ pub fn (c &Client) approve(run string, approved bool) ! {
 	})
 	resp := c.request(.post, '/v1/runs/${run}/approve', body, 10 * time.second)!
 	check_status(resp, 'approve run')!
+}
+
+// steer queues text into a running run (typed while it streams); the
+// daemon folds it into the conversation before its next model request.
+// Errors when the run is not running (HTTP 409).
+pub fn (c &Client) steer(run string, text string) ! {
+	body := json2.encode({
+		'text': text
+	})
+	resp := c.request(.post, '/v1/runs/${run}/steer', body, 10 * time.second)!
+	check_status(resp, 'steer run')!
 }
 
 pub fn (c &Client) cancel(run string) ! {

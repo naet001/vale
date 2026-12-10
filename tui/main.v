@@ -6,8 +6,10 @@ module main
 // systemd with or without this frontend attached.
 
 import bobatea
+import render
 import time
 import tui.client
+import tui.composer
 import tui.palette
 import tui.state
 
@@ -35,6 +37,52 @@ enum StatusKind {
 // same value is the PgUp/PgDn page size while a palette is open.
 const palette_max_rows = 8
 
+// input_max_rows caps the composer's visible rows (it grows up to this
+// many wrapped/newline rows, then scrolls internally).
+const input_max_rows = 8
+
+const tick_interval = 80 * time.millisecond
+
+// The sand spinner (cli-spinners), advanced by the 80 ms tick while a
+// run is active.
+const spinner_frames = [
+	'⠁',
+	'⠂',
+	'⠄',
+	'⡀',
+	'⡈',
+	'⡐',
+	'⡠',
+	'⣀',
+	'⣁',
+	'⣂',
+	'⣄',
+	'⣌',
+	'⣔',
+	'⣤',
+	'⣥',
+	'⣦',
+	'⣮',
+	'⣶',
+	'⣷',
+	'⣿',
+	'⡿',
+	'⠿',
+	'⢟',
+	'⠟',
+	'⡛',
+	'⠛',
+	'⠫',
+	'⢋',
+	'⠋',
+	'⠍',
+	'⡉',
+	'⠉',
+	'⠑',
+	'⠡',
+	'⢁',
+]
+
 pub struct App {
 pub mut:
 	cl           &client.Client
@@ -56,6 +104,13 @@ pub mut:
 	notes        []string
 	win_width    int
 	win_height   int
+	model        string
+	effort       string
+	spinner      int
+	ticking      bool
+	md_cache     map[string][]render.MdLine
+	row_blocks   []int // display line -> block index from the last render
+	last_start   int   // first visible display line offset from last render
 }
 
 struct LoadedMsg {
@@ -98,8 +153,23 @@ struct ApproveMsg {
 	err string
 }
 
+struct TickMsg {}
+
+struct SteerMsg {
+	conv   string
+	run_id string
+	text   string
+	err    string
+}
+
+struct CancelMsg {
+	err string
+}
+
 struct DoctorMsg {
-	lines []string
+	lines  []string
+	model  string
+	effort string
 }
 
 struct RefreshMsg {
@@ -221,8 +291,27 @@ fn (mut app App) doctor_cmd() bobatea.Cmd {
 		} else {
 			lines << '✗ provider NOT configured — set VALE_API_KEY/VALE_MODEL or config.toml'
 		}
-		return DoctorMsg{ lines: lines }
+		return DoctorMsg{ lines: lines, model: d.provider.model, effort: d.provider.effort }
 	})
+}
+
+fn tick_cmd() bobatea.Cmd {
+	return bobatea.tick(tick_interval, fn (_t time.Time) bobatea.Msg {
+		return TickMsg{}
+	})
+}
+
+// needs_tick is true while the footer spinner/thinking line must animate:
+// a live run (running, queued, or parked for approval) in the chat view.
+fn (app &App) needs_tick() bool {
+	if app.view != .chat || app.st.active == '' {
+		return false
+	}
+	return app.st.active_run_for(app.st.active) != none
+}
+
+fn (app &App) spinner_frame() string {
+	return spinner_frames[app.spinner % spinner_frames.len]
 }
 
 // poll_loop is the long-poll thread: it owns the event stream for the whole
@@ -316,10 +405,89 @@ fn (mut app App) scroll_by(delta int) {
 	}
 }
 
+// --- Composer geometry -------------------------------------------------------
+
+fn (app &App) term_width() int {
+	if app.win_width > 0 {
+		return app.win_width
+	}
+	return 80
+}
+
+fn (app &App) input_width() int {
+	width := app.term_width() - 4
+	return if width < 1 { 1 } else { width }
+}
+
+fn (app &App) input_layout() composer.Layout {
+	return composer.layout(app.input, app.cursor, app.input_width())
+}
+
+fn (app &App) input_limit() int {
+	limit := app.win_height - 5
+	if limit < 1 {
+		return 1
+	}
+	return if limit > input_max_rows { input_max_rows } else { limit }
+}
+
+fn (app &App) input_row_count() int {
+	rows, _ := composer.view(app.input_layout(), app.input_limit())
+	if rows.len < 1 {
+		return 1
+	}
+	return rows.len
+}
+
+// separator_y is the row of the rule above the composer: the status and
+// approval rows live above it, the composer rows below it.
+fn (app &App) separator_y() int {
+	return app.win_height - 1 - app.input_row_count()
+}
+
+fn (mut app App) clear_input() {
+	app.input = []
+	app.cursor = 0
+	app.palette_sel = 0
+}
+
+fn (mut app App) insert_runes(runes []rune) {
+	mut next := []rune{cap: app.input.len + runes.len}
+	next << app.input[..app.cursor]
+	next << runes
+	next << app.input[app.cursor..]
+	app.input = next
+	app.cursor += runes.len
+	app.palette_sel = 0
+	app.follow = true
+	app.scroll = 0
+}
+
+// move_cursor_vertical moves the composer cursor one visual row. It
+// reports false when already on the edge row, so callers can fall back
+// to transcript scrolling (single-row drafts scroll with ↑/↓).
+fn (mut app App) move_cursor_vertical(delta int) bool {
+	layout := app.input_layout()
+	next := composer.move_vertical(layout, app.cursor, delta)
+	if next == app.cursor {
+		return false
+	}
+	app.cursor = next
+	return true
+}
+
 pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 	mut cmd := bobatea.no_cmd
 	if msg is bobatea.MouseMsg {
 		app.handle_mouse(msg)
+	} else if msg is TickMsg {
+		app.spinner = (app.spinner + 1) % spinner_frames.len
+		if app.needs_tick() {
+			app.ticking = true
+			cmd = tick_cmd()
+		} else {
+			app.ticking = false
+		}
 	} else if msg is bobatea.KeyMsg {
 		cmd = app.handle_key(msg)
 	} else if msg is LoadedMsg {
@@ -376,8 +544,24 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		if msg.err != '' {
 			app.add_note('approval response failed — ${client.explain_error(msg.err)}')
 		}
+	} else if msg is SteerMsg {
+		cmd = app.handle_steer(msg)
+	} else if msg is CancelMsg {
+		if msg.err != '' {
+			app.add_note('cancel failed — ${client.explain_error(msg.err)}')
+		}
 	} else if msg is DoctorMsg {
 		app.doctor_lines = msg.lines.clone()
+		if msg.model != '' {
+			app.model = msg.model
+			app.effort = msg.effort
+		}
+	}
+	// Start the spinner tick chain when a run becomes active; the chain
+	// re-arms itself in the TickMsg branch and stops when no run is live.
+	if app.needs_tick() && !app.ticking {
+		app.ticking = true
+		cmd = bobatea.batch(cmd, tick_cmd())
 	}
 	// Batch-wrap every command: a bare CmdFn returned from update would run
 	// synchronously on the update thread (bobatea exec_cmd), blocking the UI
@@ -444,6 +628,7 @@ fn (mut app App) handle_sent(msg SentMsg) bobatea.Cmd {
 		}
 		app.st.ensure_conversation(msg.conv, '')
 		app.st.set_active(msg.conv)
+		app.st.add_local_run(msg.conv, msg.run_id)
 		// The optimistic user block was only added for existing
 		// conversations; for a brand-new one add it now.
 		if app.st.blocks_for(msg.conv).len == 0 {
@@ -451,6 +636,50 @@ fn (mut app App) handle_sent(msg SentMsg) bobatea.Cmd {
 		}
 	}
 	return app.refresh_cmd()
+}
+
+fn (mut app App) send_existing_cmd(conv string, text string) bobatea.Cmd {
+	cl := app.cl
+	return bobatea.cmd_fn(fn [cl, conv, text] () bobatea.Msg {
+		run_id := cl.send_message(conv, text) or {
+			return SentMsg{ conv: conv, text: text, err: err.msg() }
+		}
+		return SentMsg{ conv: conv, run_id: run_id, text: text }
+	})
+}
+
+// handle_steer resolves a steering submission. A 409 means the run ended
+// between the view-model check and the request; the optimistic user
+// block stays and the text simply starts a fresh run instead.
+fn (mut app App) handle_steer(msg SteerMsg) bobatea.Cmd {
+	if msg.err != '' {
+		if msg.err.contains('status 409') {
+			return app.send_existing_cmd(msg.conv, msg.text)
+		}
+		if app.input.len == 0 {
+			app.input = msg.text.runes()
+			app.cursor = app.input.len
+		}
+		app.st.remove_last_user(msg.conv, msg.text)
+		app.add_note('steer failed — ${client.explain_error(msg.err)}')
+		return bobatea.no_cmd
+	}
+	app.clear_request_status()
+	return bobatea.no_cmd
+}
+
+// cancel_active_cmd asks the daemon to cancel the active conversation's
+// live run (the TUI note arrives via the run_cancelled event).
+fn (mut app App) cancel_active_cmd() bobatea.Cmd {
+	run := app.st.active_run_for(app.st.active) or { return bobatea.no_cmd }
+	cl := app.cl
+	run_id := run.id
+	return bobatea.cmd_fn(fn [cl, run_id] () bobatea.Msg {
+		cl.cancel(run_id) or {
+			return CancelMsg{ err: err.msg() }
+		}
+		return CancelMsg{}
+	})
 }
 
 fn (mut app App) submit() bobatea.Cmd {
@@ -468,21 +697,45 @@ fn (mut app App) submit() bobatea.Cmd {
 		app.show_not_sent()
 		return bobatea.no_cmd
 	}
+	active := app.st.active
+	if active != '' {
+		if run := app.st.active_run_for(active) {
+			if run.state == 'awaiting_approval' {
+				// Keep the draft; the run must be answered first.
+				app.add_note('run is awaiting approval — answer it (y/n) before sending')
+				return bobatea.no_cmd
+			}
+			if run.state == 'running' {
+				// Steering: queue the text into the live run; the
+				// daemon folds it in before its next model request.
+				app.input = []
+				app.cursor = 0
+				app.follow = true
+				app.scroll = 0
+				app.st.add_local_user(active, text)
+				cl := app.cl
+				run_id := run.id
+				return bobatea.cmd_fn(fn [cl, active, run_id, text] () bobatea.Msg {
+					cl.steer(run_id, text) or {
+						return SteerMsg{ conv: active, run_id: run_id, text: text, err: err.msg() }
+					}
+					return SteerMsg{ conv: active, run_id: run_id, text: text }
+				})
+			}
+			// Queued: fall through; the new message queues behind it.
+		}
+		app.input = []
+		app.cursor = 0
+		app.follow = true
+		app.scroll = 0
+		app.st.add_local_user(active, text)
+		return app.send_existing_cmd(active, text)
+	}
 	app.input = []
 	app.cursor = 0
 	app.follow = true
 	app.scroll = 0
 	cl := app.cl
-	active := app.st.active
-	if active != '' {
-		app.st.add_local_user(active, text)
-		return bobatea.cmd_fn(fn [cl, active, text] () bobatea.Msg {
-			run_id := cl.send_message(active, text) or {
-				return SentMsg{ conv: active, text: text, err: err.msg() }
-			}
-			return SentMsg{ conv: active, run_id: run_id, text: text }
-		})
-	}
 	return bobatea.cmd_fn(fn [cl, text] () bobatea.Msg {
 		conv, run_id := cl.create_run(text, '', '') or {
 			return SentMsg{ text: text, err: err.msg() }
@@ -729,22 +982,24 @@ fn (mut app App) handle_edit_key(key string, msg bobatea.KeyMsg) bobatea.Cmd {
 			}
 		}
 		'home' {
-			app.cursor = 0
+			layout := app.input_layout()
+			app.cursor = layout.starts[layout.cursor_row]
 		}
 		'end' {
-			app.cursor = app.input.len
+			layout := app.input_layout()
+			app.cursor = layout.ends[layout.cursor_row]
 		}
 		else {
 			if msg.k_type == .runes {
+				mut inserted := []rune{}
 				for r in msg.runes {
 					if r != `\n` && r != `\r` {
-						app.input.insert(app.cursor, r)
-						app.cursor++
-						app.palette_sel = 0
+						inserted << r
 					}
 				}
-				app.follow = true
-				app.scroll = 0
+				if inserted.len > 0 {
+					app.insert_runes(inserted)
+				}
 			}
 		}
 	}
@@ -785,6 +1040,13 @@ fn (mut app App) run_command(name string, arg string) bobatea.Cmd {
 		}
 		'help' {
 			app.view = .help
+		}
+		'cancel' {
+			if app.st.active_run_for(app.st.active) == none {
+				app.add_note('no active run to cancel')
+				return bobatea.no_cmd
+			}
+			return app.cancel_active_cmd()
 		}
 		'quit' {
 			return bobatea.quit()
@@ -828,37 +1090,49 @@ fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
 }
 
 // handle_mouse routes wheel events over the transcript pane into the same
-// scroll state as PgUp/PgDn. While a palette is open the wheel instead moves
-// its selection. Wheel events outside the body rows, or in non-chat views,
-// are ignored.
+// scroll state as PgUp/PgDn, and left presses on a tool row toggle its
+// expanded output. While a palette is open the wheel instead moves its
+// selection and clicks are ignored. Terminal mouse coordinates are
+// 1-based; the view's row_blocks map (from the last render) translates
+// the press back to a transcript block.
 fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
-	if msg.action != .scroll_up && msg.action != .scroll_down {
-		return
-	}
 	if app.view != .chat || app.win_width <= 0 {
 		return
 	}
-	input_y := app.win_height - 2
-	if msg.y < 2 || msg.y >= input_y {
+	row := msg.y - 1
+	sep_y := app.separator_y()
+	if row < 2 || row >= sep_y {
 		return
 	}
-	if app.palette_open() {
-		list_len := if app.resume_open {
-			app.resume_list().len
-		} else {
-			app.command_matches().len
+	if msg.action == .scroll_up || msg.action == .scroll_down {
+		if app.palette_open() {
+			list_len := if app.resume_open {
+				app.resume_list().len
+			} else {
+				app.command_matches().len
+			}
+			if msg.action == .scroll_up {
+				app.move_palette(-3, list_len)
+			} else {
+				app.move_palette(3, list_len)
+			}
+			return
 		}
 		if msg.action == .scroll_up {
-			app.move_palette(-3, list_len)
+			app.scroll_by(3)
 		} else {
-			app.move_palette(3, list_len)
+			app.scroll_by(-3)
 		}
 		return
 	}
-	if msg.action == .scroll_up {
-		app.scroll_by(3)
-	} else {
-		app.scroll_by(-3)
+	if msg.action == .press && msg.button == .left && !app.palette_open() {
+		disp := app.last_start + (row - 2)
+		if disp >= 0 && disp < app.row_blocks.len {
+			blk := app.row_blocks[disp]
+			if blk >= 0 {
+				app.st.toggle_tool(app.st.active, blk)
+			}
+		}
 	}
 }
 
@@ -872,11 +1146,21 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	if key == 'ctrl+i' {
 		key = 'tab'
 	}
-	match key {
-		'ctrl+c' {
+	// Ctrl+C follows the old in-process TUI: clear the draft first, then
+	// cancel the live run, then do nothing. Ctrl+D quits on an empty draft.
+	if key == 'ctrl+c' {
+		if app.input.len > 0 {
+			app.clear_input()
+		} else if app.view == .chat {
+			return app.cancel_active_cmd()
+		}
+		return bobatea.no_cmd
+	}
+	if key == 'ctrl+d' {
+		if app.input.len == 0 {
 			return bobatea.quit()
 		}
-		else {}
+		return bobatea.no_cmd
 	}
 	// Palettes own their navigation keys ahead of everything else (including
 	// the y/n approval shortcuts and the Esc-returns-to-chat shortcut below).
@@ -892,7 +1176,11 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 		}
 	}
 	if key == 'escape' {
-		app.view = .chat
+		if app.view != .chat {
+			app.view = .chat
+		} else {
+			app.clear_input()
+		}
 		return bobatea.no_cmd
 	}
 	// Inline approval: y/n only answer when the input is empty, so typing
@@ -911,6 +1199,12 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 				return app.submit()
 			}
 		}
+		'shift+enter', 'alt+enter' {
+			// Newline in the draft (multi-line composer).
+			if app.view == .chat {
+				app.insert_runes([`\n`])
+			}
+		}
 		'page_up' {
 			app.scroll_by(10)
 		}
@@ -918,10 +1212,14 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 			app.scroll_by(-10)
 		}
 		'up' {
-			app.scroll_by(1)
+			if !app.move_cursor_vertical(-1) {
+				app.scroll_by(1)
+			}
 		}
 		'down' {
-			app.scroll_by(-1)
+			if !app.move_cursor_vertical(1) {
+				app.scroll_by(-1)
+			}
 		}
 		else {
 			return app.handle_edit_key(key, msg)
@@ -946,10 +1244,15 @@ fn main() {
 	runs := cl.list_runs() or { []client.Run{} }
 	st.seed_runs(runs)
 	st.set_connected(cl.health())
+	// Best-effort header metadata (model/effort); /doctor refreshes it.
+	doc := cl.doctor() or { client.DoctorResp{} }
 	mut app := App{
-		cl:  cl
-		st:  st
-		cwd: cl.cwd
+		cl:       cl
+		st:       st
+		cwd:      cl.cwd
+		model:    doc.provider.model
+		effort:   doc.provider.effort
+		md_cache: {}
 	}
 	if !st.connected {
 		app.show_offline('')
