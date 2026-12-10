@@ -175,84 +175,24 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	if width < 20 || height < 8 {
 		return
 	}
-	sidebar_w := if app.sidebar { 28 } else { 0 }
-	main_x := sidebar_w + if app.sidebar { 1 } else { 0 }
-	main_w := width - main_x - 1
+	main_x := 0
+	main_w := width - 1
 	if main_w < 10 {
 		return
 	}
 	input_y := height - 2
 
-	// Header.
+	// Header: status dot + name only (details live in /doctor).
+	dot_color := if app.st.connected { c_accent() } else { c_err() }
+	ctx.set_color(dot_color)
+	ctx.draw_text(0, 0, '●')
+	ctx.reset_color()
 	ctx.set_color(c_text())
-	ctx.draw_text(0, 0, 'vale assistant')
-	ctx.reset_color()
-	status := if app.st.connected { '● connected' } else { '○ disconnected' }
-	status_color := if app.st.connected { c_accent() } else { c_err() }
-	ctx.set_color(status_color)
-	ctx.draw_text(16, 0, status)
-	ctx.reset_color()
-	ctx.set_color(c_dim())
-	ctx.draw_text(16 + status.len + 2, 0, app.cl.addr())
+	ctx.draw_text(2, 0, 'vale')
 	ctx.reset_color()
 	ctx.set_color(c_dim())
 	ctx.draw_text(0, 1, '─'.repeat(width))
 	ctx.reset_color()
-
-	if app.sidebar {
-		ctx.set_color(c_dim())
-		ctx.draw_text(0, 2, if app.sidebar_focus {
-			'conversations (focus)'
-		} else {
-			'conversations'
-		})
-		ctx.reset_color()
-		mut row := 3
-		mut max_rows := input_y - 4
-		if max_rows < 1 {
-			max_rows = 1
-		}
-		// Keep the selection visible.
-		mut start := 0
-		if app.sidebar_sel >= start + max_rows {
-			start = app.sidebar_sel - max_rows + 1
-		}
-		for i in start .. app.st.conversations.len {
-			if row >= 3 + max_rows {
-				break
-			}
-			c := app.st.conversations[i]
-			marker := if c.id == app.st.active { '›' } else { ' ' }
-			sel := if i == app.sidebar_sel && app.sidebar_focus { '▸' } else { ' ' }
-			busy := if app.st.convo_has_active_run(c.id) { ' ●' } else { '' }
-			mut title := c.title
-			if title == '' {
-				title = c.id
-			}
-			ctx.set_color(if c.id == app.st.active { c_text() } else { c_dim() })
-			ctx.draw_text(0, row, clip('${sel}${marker} ${title}${busy}', sidebar_w))
-			ctx.reset_color()
-			row++
-		}
-		if app.st.conversations.len == 0 {
-			ctx.set_color(c_dim())
-			ctx.draw_text(0, row, '(none)')
-			ctx.reset_color()
-		}
-		hint_y := input_y - 3
-		if hint_y > 3 {
-			ctx.set_color(c_dim())
-			ctx.draw_text(0, hint_y, clip('tab focus · enter open · n new', sidebar_w))
-			ctx.draw_text(0, hint_y + 1, clip('s schedules · f facts · c chat', sidebar_w))
-			ctx.draw_text(0, hint_y + 2, clip('ctrl+b sidebar', sidebar_w))
-			ctx.reset_color()
-		}
-		ctx.set_color(c_dim())
-		for vy in 2 .. input_y {
-			ctx.draw_text(sidebar_w, vy, '│')
-		}
-		ctx.reset_color()
-	}
 
 	// Main pane.
 	body_top := 2
@@ -315,7 +255,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		}
 		if lines.len == 0 && app.st.active == '' {
 			ctx.set_color(c_dim())
-			ctx.draw_text(main_x, body_top, 'No conversation yet — type a message and press Enter.')
+			ctx.draw_text(main_x, body_top, 'New conversation — type a message, or /resume to continue one.')
 			ctx.reset_color()
 		}
 		// Scrollbar: track on the last column, thumb sized/positioned by the
@@ -383,7 +323,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			ctx.reset_color()
 			y++
 		}
-	} else {
+	} else if app.view == .facts {
 		mut y := body_top
 		ctx.set_color(c_text())
 		ctx.draw_text(main_x, y, 'facts (read-only; manage via chat or API)')
@@ -403,6 +343,54 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			ctx.reset_color()
 			y++
 		}
+	} else if app.view == .doctor {
+		mut y := body_top
+		ctx.set_color(c_text())
+		ctx.draw_text(main_x, y, 'doctor')
+		ctx.reset_color()
+		y++
+		if app.doctor_lines.len == 0 {
+			ctx.set_color(c_dim())
+			ctx.draw_text(main_x, y, 'checking…')
+			ctx.reset_color()
+		}
+		for line in app.doctor_lines {
+			if y >= body_top + body_h {
+				break
+			}
+			line_color := if line.starts_with('✗') { c_err() } else { c_text() }
+			ctx.set_color(line_color)
+			ctx.draw_text(main_x, y, clip(line, main_w))
+			ctx.reset_color()
+			y++
+		}
+	} else {
+		mut y := body_top
+		ctx.set_color(c_text())
+		ctx.draw_text(main_x, y, 'commands')
+		ctx.reset_color()
+		y++
+		for line in [
+			'/new        start a fresh conversation',
+			'/resume     continue a conversation (a = all directories)',
+			'/doctor     check daemon, database, and provider',
+			'/schedules  list scheduled jobs (read-only)',
+			'/facts      list remembered facts (read-only)',
+			'/help       this list',
+			'/quit       exit',
+			'',
+			'esc         back to chat',
+			'y / n       answer a pending approval (empty input)',
+			'pgup/pgdn   scroll (mouse wheel too)',
+		] {
+			if y >= body_top + body_h {
+				break
+			}
+			ctx.set_color(c_dim())
+			ctx.draw_text(main_x, y, clip(line, main_w))
+			ctx.reset_color()
+			y++
+		}
 	}
 	_ = state.BlockKind.user
 
@@ -413,11 +401,69 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		ctx.reset_color()
 	}
 
+	// Resume picker overlay (above the input, replacing the old sidebar).
+	if app.picker_open {
+		list := app.picker_list()
+		mut panel_h := list.len + 2
+		mut max_panel := input_y - 3
+		if max_panel < 3 {
+			max_panel = 3
+		}
+		if panel_h > max_panel {
+			panel_h = max_panel
+		}
+		if panel_h > 12 {
+			panel_h = 12
+		}
+		if panel_h < 4 {
+			panel_h = 4
+		}
+		top := input_y - panel_h
+		title := if app.picker_all {
+			'resume — all conversations (a: this directory only)'
+		} else {
+			'resume — ${app.cwd} (a: all)'
+		}
+		ctx.set_color(c_text())
+		ctx.draw_text(0, top, clip(title, width - 1))
+		ctx.reset_color()
+		if list.len == 0 {
+			ctx.set_color(c_dim())
+			ctx.draw_text(0, top + 1, '(none — press a for all, esc to cancel)')
+			ctx.reset_color()
+		}
+		shown := panel_h - 2
+		mut start := 0
+		if app.picker_sel >= start + shown {
+			start = app.picker_sel - shown + 1
+		}
+		for i in start .. list.len {
+			row := top + 1 + (i - start)
+			if row >= top + panel_h - 1 {
+				break
+			}
+			c := list[i]
+			sel := if i == app.picker_sel { '▸' } else { ' ' }
+			mark := if c.id == app.st.active { '›' } else { ' ' }
+			mut label := c.title
+			if label == '' {
+				label = c.id
+			}
+			date := fmt_ms(c.created_at)
+			ctx.set_color(if i == app.picker_sel { c_text() } else { c_dim() })
+			ctx.draw_text(0, row, clip('${sel}${mark} ${label}   ${c.cwd}   ${date}', width - 1))
+			ctx.reset_color()
+		}
+		ctx.set_color(c_dim())
+		ctx.draw_text(0, input_y - 1, 'enter open · a toggle · esc cancel')
+		ctx.reset_color()
+	}
+
 	// Input.
 	ctx.set_color(c_dim())
 	ctx.draw_text(0, input_y, '─'.repeat(width))
 	ctx.reset_color()
-	if app.view == .chat && !app.sidebar_focus {
+	if app.view == .chat && !app.picker_open {
 		ctx.set_color(c_accent())
 		ctx.draw_text(main_x, input_y + 1, '>')
 		ctx.reset_color()

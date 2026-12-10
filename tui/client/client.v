@@ -12,6 +12,7 @@ pub struct Conversation {
 pub:
 	id         string
 	title      string
+	cwd        string
 	created_at i64
 }
 
@@ -106,8 +107,31 @@ struct RunAcceptedResp {
 	conversation_id string
 }
 
+pub struct ProviderInfo {
+pub:
+	configured bool
+	model      string
+	base_url   string
+}
+
+pub struct DoctorResp {
+pub:
+	ok             bool
+	db_path        string
+	schema_version int
+	conversations  int
+	schedules      int
+	facts          int
+	runs_queued    int
+	runs_running   int
+	runs_awaiting  int
+	provider       ProviderInfo
+}
+
 @[heap]
 pub struct Client {
+pub:
+	cwd string
 mut:
 	base  string
 	token string
@@ -159,6 +183,7 @@ pub fn new_client() &Client {
 	return &Client{
 		base:  'http://${discover_addr()}'
 		token: discover_token(dir)
+		cwd:   os.getwd()
 	}
 }
 
@@ -166,6 +191,7 @@ pub fn new_client_at(addr string, token string) &Client {
 	return &Client{
 		base:  'http://${addr}'
 		token: token
+		cwd:   os.getwd()
 	}
 }
 
@@ -201,6 +227,14 @@ pub fn (c &Client) health() bool {
 	return resp.status_code == 200
 }
 
+pub fn (c &Client) doctor() !DoctorResp {
+	resp := c.request(.get, '/v1/admin/doctor', '', 10 * time.second)!
+	check_status(resp, 'doctor')!
+	return json2.decode[DoctorResp](resp.body) or {
+		return error('invalid doctor response: ${err}')
+	}
+}
+
 pub fn (c &Client) list_conversations() ![]Conversation {
 	resp := c.request(.get, '/v1/conversations', '', 10 * time.second)!
 	check_status(resp, 'list conversations')!
@@ -213,6 +247,7 @@ pub fn (c &Client) list_conversations() ![]Conversation {
 pub fn (c &Client) create_conversation(title string) !Conversation {
 	body := json2.encode({
 		'title': title
+		'cwd':   c.cwd
 	})
 	resp := c.request(.post, '/v1/conversations', body, 10 * time.second)!
 	check_status(resp, 'create conversation')!
@@ -255,6 +290,9 @@ pub fn (c &Client) create_run(prompt string, conv string, title string) !(string
 	}
 	if title != '' {
 		payload['title'] = title
+	}
+	if conv == '' && c.cwd != '' {
+		payload['cwd'] = c.cwd
 	}
 	resp := c.request(.post, '/v1/runs', json2.encode(payload), 10 * time.second)!
 	check_status(resp, 'create run')!

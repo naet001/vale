@@ -91,6 +91,18 @@ pub fn (mut s State) set_active(id string) {
 	s.active = id
 }
 
+// conversations_for_cwd returns conversations filtered by exact cwd match,
+// or all of them when `all` is set (the /resume picker's `a` toggle).
+pub fn (s &State) conversations_for_cwd(cwd string, all bool) []client.Conversation {
+	mut out := []client.Conversation{}
+	for c in s.conversations {
+		if all || c.cwd == cwd {
+			out << c
+		}
+	}
+	return out
+}
+
 // set_messages replaces a conversation's persisted blocks from the API.
 // Live streaming buffers (runs still active) are preserved by the UI layer
 // on top; this only swaps in the durable history.

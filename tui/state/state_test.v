@@ -67,6 +67,21 @@ fn test_set_messages_replaces_history() {
 	assert blocks[1].kind == .assistant
 }
 
+fn test_conversations_for_cwd() {
+	mut s := new_state()
+	s.set_conversations([
+		client.Conversation{ id: 'a', cwd: '/proj' },
+		client.Conversation{ id: 'b', cwd: '/other' },
+		client.Conversation{ id: 'c', cwd: '' },
+	])
+	here := s.conversations_for_cwd('/proj', false)
+	assert here.len == 1
+	assert here[0].id == 'a'
+	all := s.conversations_for_cwd('/proj', true)
+	assert all.len == 3
+	assert s.conversations_for_cwd('/nowhere', false).len == 0
+}
+
 fn test_active_run_detection() {
 	mut s := new_state()
 	s.apply_event(ev(1, 'run_1', 'conv_1', 'run_started', ''))

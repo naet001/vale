@@ -15,25 +15,29 @@ enum ViewKind {
 	chat
 	schedules
 	facts
+	doctor
+	help
 }
 
 pub struct App {
 pub mut:
-	cl            &client.Client
-	st            &state.State
-	input         []rune
-	cursor        int
-	view          ViewKind = .chat
-	sidebar       bool     = true
-	sidebar_focus bool
-	sidebar_sel   int
-	scroll        int
-	follow        bool = true
-	last_lines    int
-	last_body_h   int
-	notice        string
-	win_width     int
-	win_height    int
+	cl           &client.Client
+	st           &state.State
+	input        []rune
+	cursor       int
+	view         ViewKind = .chat
+	cwd          string
+	picker_open  bool
+	picker_sel   int
+	picker_all   bool
+	doctor_lines []string
+	scroll       int
+	follow       bool = true
+	last_lines   int
+	last_body_h  int
+	notice       string
+	win_width    int
+	win_height   int
 }
 
 struct LoadedMsg {
@@ -69,6 +73,10 @@ struct ApproveMsg {
 	err string
 }
 
+struct DoctorMsg {
+	lines []string
+}
+
 struct RefreshMsg {
 	conversations []client.Conversation
 	schedules     []client.Schedule
@@ -90,10 +98,7 @@ fn (mut app App) load_cmd() bobatea.Cmd {
 		}
 		schedules := cl.list_schedules() or { []client.Schedule{} }
 		facts := cl.list_facts() or { []client.Fact{} }
-		mut act := active
-		if act == '' && convos.len > 0 {
-			act = convos[0].id
-		}
+		act := active
 		mut msgs := []client.Message{}
 		if act != '' {
 			msgs = cl.messages(act) or { []client.Message{} }
@@ -123,6 +128,26 @@ fn (mut app App) refresh_cmd() bobatea.Cmd {
 			facts:         facts
 			ok:            true
 		}
+	})
+}
+
+fn (mut app App) doctor_cmd() bobatea.Cmd {
+	cl := app.cl
+	return bobatea.cmd_fn(fn [cl] () bobatea.Msg {
+		d := cl.doctor() or {
+			return DoctorMsg{ lines: ['✗ daemon unreachable: ${err.msg()}'] }
+		}
+		mut lines := []string{}
+		lines << '✓ daemon reachable (auth ok)'
+		lines << '✓ database: ${d.db_path} (schema v${d.schema_version})'
+		lines << '✓ conversations: ${d.conversations}   schedules: ${d.schedules}   facts: ${d.facts}'
+		lines << '✓ runs: ${d.runs_queued} queued, ${d.runs_running} running, ${d.runs_awaiting} awaiting approval'
+		if d.provider.configured {
+			lines << '✓ provider configured: ${d.provider.model} @ ${d.provider.base_url}'
+		} else {
+			lines << '✗ provider NOT configured — set VALE_API_KEY/VALE_MODEL or config.toml'
+		}
+		return DoctorMsg{ lines: lines }
 	})
 }
 
@@ -250,6 +275,8 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		if msg.err != '' {
 			app.notice = msg.err
 		}
+	} else if msg is DoctorMsg {
+		app.doctor_lines = msg.lines.clone()
 	}
 	// Batch-wrap every command: a bare CmdFn returned from update would run
 	// synchronously on the update thread (bobatea exec_cmd), blocking the UI
@@ -308,6 +335,11 @@ fn (mut app App) submit() bobatea.Cmd {
 	if text == '' {
 		return bobatea.no_cmd
 	}
+	if text.starts_with('/') {
+		app.input = []
+		app.cursor = 0
+		return app.handle_command(text)
+	}
 	app.input = []
 	app.cursor = 0
 	app.follow = true
@@ -331,6 +363,91 @@ fn (mut app App) submit() bobatea.Cmd {
 	})
 }
 
+// handle_command dispatches slash commands typed in the input. Commands are
+// local TUI actions; they are never sent to the daemon as chat messages.
+fn (mut app App) handle_command(text string) bobatea.Cmd {
+	cmd := text.split(' ')[0].to_lower()
+	match cmd {
+		'/new' {
+			app.st.set_active('')
+			app.picker_open = false
+			app.view = .chat
+			app.follow = true
+			app.scroll = 0
+			app.notice = ''
+		}
+		'/resume' {
+			app.picker_open = true
+			app.picker_sel = 0
+			app.picker_all = false
+			app.view = .chat
+		}
+		'/doctor' {
+			app.view = .doctor
+			app.doctor_lines = []
+			return app.doctor_cmd()
+		}
+		'/schedules' {
+			app.view = .schedules
+			return app.refresh_cmd()
+		}
+		'/facts' {
+			app.view = .facts
+			return app.refresh_cmd()
+		}
+		'/help' {
+			app.view = .help
+		}
+		'/quit' {
+			return bobatea.quit()
+		}
+		else {
+			app.notice = 'unknown command `${cmd}` (try /help)'
+		}
+	}
+	return bobatea.no_cmd
+}
+
+fn (mut app App) picker_list() []client.Conversation {
+	return app.st.conversations_for_cwd(app.cwd, app.picker_all)
+}
+
+fn (mut app App) handle_picker_key(key string) bobatea.Cmd {
+	list := app.picker_list()
+	match key {
+		'up', 'k' {
+			if app.picker_sel > 0 {
+				app.picker_sel--
+			}
+		}
+		'down', 'j' {
+			if app.picker_sel + 1 < list.len {
+				app.picker_sel++
+			}
+		}
+		'a' {
+			app.picker_all = !app.picker_all
+			app.picker_sel = 0
+		}
+		'enter' {
+			if app.picker_sel < list.len {
+				conv := list[app.picker_sel]
+				app.st.set_active(conv.id)
+				app.picker_open = false
+				app.view = .chat
+				app.follow = true
+				app.scroll = 0
+				return app.messages_cmd(conv.id)
+			}
+		}
+		'escape' {
+			app.picker_open = false
+		}
+		else {}
+	}
+	return bobatea.no_cmd
+}
+
 fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
 	run_id, _ := app.st.pending_approval_for(app.st.active)
 	if run_id == '' {
@@ -346,8 +463,8 @@ fn (mut app App) answer_approval(approved bool) bobatea.Cmd {
 }
 
 // handle_mouse routes wheel events over the transcript pane into the same
-// scroll state as PgUp/PgDn. Wheel events elsewhere (sidebar, views other
-// than chat) are ignored.
+// scroll state as PgUp/PgDn. Wheel events outside the body rows, or in
+// non-chat views, are ignored.
 fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
 	if msg.action != .scroll_up && msg.action != .scroll_down {
 		return
@@ -355,12 +472,8 @@ fn (mut app App) handle_mouse(msg bobatea.MouseMsg) {
 	if app.view != .chat || app.win_width <= 0 {
 		return
 	}
-	mut main_x := 0
-	if app.sidebar {
-		main_x = 28 + 1
-	}
 	input_y := app.win_height - 2
-	if msg.x < main_x || msg.y < 2 || msg.y >= input_y {
+	if msg.y < 2 || msg.y >= input_y {
 		return
 	}
 	if msg.action == .scroll_up {
@@ -384,23 +497,14 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 		'ctrl+c' {
 			return bobatea.quit()
 		}
-		'ctrl+b' {
-			app.sidebar = !app.sidebar
-			return bobatea.no_cmd
-		}
-		'escape' {
-			app.sidebar_focus = false
-			app.view = .chat
-			return bobatea.no_cmd
-		}
-		'tab' {
-			app.sidebar_focus = !app.sidebar_focus
-			return bobatea.no_cmd
-		}
 		else {}
 	}
-	if app.sidebar_focus {
-		return app.handle_sidebar_key(key)
+	if app.picker_open {
+		return app.handle_picker_key(key)
+	}
+	if key == 'escape' {
+		app.view = .chat
+		return bobatea.no_cmd
 	}
 	// Inline approval: y/n only answer when the input is empty, so typing
 	// a message starting with y/n still works while a run streams.
@@ -468,55 +572,6 @@ fn (mut app App) handle_key(msg bobatea.KeyMsg) bobatea.Cmd {
 	return bobatea.no_cmd
 }
 
-fn (mut app App) handle_sidebar_key(key string) bobatea.Cmd {
-	lower := key.to_lower()
-	match lower {
-		'up', 'k' {
-			if app.sidebar_sel > 0 {
-				app.sidebar_sel--
-			}
-		}
-		'down', 'j' {
-			if app.sidebar_sel + 1 < app.st.conversations.len {
-				app.sidebar_sel++
-			}
-		}
-		'enter' {
-			if app.sidebar_sel < app.st.conversations.len {
-				conv := app.st.conversations[app.sidebar_sel]
-				app.st.set_active(conv.id)
-				app.view = .chat
-				app.sidebar_focus = false
-				app.follow = true
-				app.scroll = 0
-				return app.messages_cmd(conv.id)
-			}
-		}
-		'n' {
-			// New conversation: clear active; submit() will create one.
-			app.st.set_active('')
-			app.view = .chat
-			app.sidebar_focus = false
-		}
-		's' {
-			app.view = .schedules
-			app.sidebar_focus = false
-			return app.refresh_cmd()
-		}
-		'f' {
-			app.view = .facts
-			app.sidebar_focus = false
-			return app.refresh_cmd()
-		}
-		'c' {
-			app.view = .chat
-			app.sidebar_focus = false
-		}
-		else {}
-	}
-	return bobatea.no_cmd
-}
-
 fn main() {
 	cl := client.new_client()
 	st := state.new_state()
@@ -524,12 +579,8 @@ fn main() {
 	// thread reports status and a reconnect triggers a resync load.
 	convos := cl.list_conversations() or { []client.Conversation{} }
 	st.set_conversations(convos)
-	if convos.len > 0 {
-		act := convos[0].id
-		st.set_active(act)
-		msgs := cl.messages(act) or { []client.Message{} }
-		st.set_messages(act, msgs)
-	}
+	// Deliberately no active conversation at startup: every launch begins
+	// with a fresh conversation; /resume continues an existing one.
 	schedules := cl.list_schedules() or { []client.Schedule{} }
 	st.set_schedules(schedules)
 	facts := cl.list_facts() or { []client.Fact{} }
@@ -538,8 +589,9 @@ fn main() {
 	st.seed_runs(runs)
 	st.set_connected(cl.health())
 	mut app := App{
-		cl: cl
-		st: st
+		cl:  cl
+		st:  st
+		cwd: cl.cwd
 	}
 	mut program := bobatea.new_program(mut app, mouse: true)
 	spawn poll_loop(&program, cl)
