@@ -29,6 +29,8 @@ pub mut:
 	sidebar_sel   int
 	scroll        int
 	follow        bool = true
+	last_lines    int
+	last_body_h   int
 	notice        string
 	win_width     int
 	win_height    int
@@ -184,8 +186,20 @@ pub fn (mut app App) init() bobatea.Cmd {
 // the bottom (offset <= 0) re-engages it.
 fn (mut app App) scroll_by(delta int) {
 	if delta > 0 {
+		// Clamp at the history top: the largest offset that still fills the
+		// pane (first line at the top). Metrics come from the last render.
+		mut max_offset := app.last_lines - app.last_body_h
+		if max_offset < 0 {
+			max_offset = 0
+		}
+		if max_offset == 0 {
+			return
+		}
 		app.follow = false
 		app.scroll += delta
+		if app.scroll > max_offset {
+			app.scroll = max_offset
+		}
 	} else {
 		app.scroll += delta
 		if app.scroll <= 0 {

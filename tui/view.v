@@ -270,12 +270,20 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	}
 	if app.view == .chat {
 		lines := app.chat_lines(main_w)
+		app.last_lines = lines.len
+		app.last_body_h = body_h
 		mut offset := app.scroll
 		if app.follow {
 			offset = 0
 		}
-		if offset > lines.len {
-			offset = lines.len
+		// Defensive clamp (resizes, conversation switches): never scroll
+		// past the point where the first line sits at the pane top.
+		mut max_offset := lines.len - body_h
+		if max_offset < 0 {
+			max_offset = 0
+		}
+		if offset > max_offset {
+			offset = max_offset
 		}
 		mut end := lines.len - offset
 		if end < 0 {
