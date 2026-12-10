@@ -75,6 +75,32 @@ State lives in `$XDG_STATE_HOME/vale/` (`vale.db`, `token`); override the DB
 with `VALE_DB`, the listen address with `VALE_DAEMON_ADDR` (default
 `127.0.0.1:8765`), worker count with `VALE_WORKERS`.
 
+## TUI client (`tui/`)
+
+`vale-tui` is a thin bobatea client — it owns no agent state and never
+spawns or stops the daemon (systemd owns the lifecycle; the daemon runs
+24/7 with or without frontends). Layout:
+
+| Package | Responsibility |
+| --- | --- |
+| `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`. No bobatea — unit-tested directly. |
+| `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model. No bobatea. |
+| `tui/main.v`, `tui/view.v` | bobatea shell: conversation sidebar, transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
+
+Live updates come from a dedicated poller thread pushing messages into the
+bobatea program queue (a cmd-chain poller was tried and intermittently
+stalled: a bare `CmdFn` returned from `update` runs synchronously on the
+update thread; even batched delivery proved fragile over long polls).
+
+Keys: `Tab` sidebar focus (↑/↓ move, Enter open, `n` new, `s`/`f`/`c`
+views), `Ctrl+B` sidebar toggle, `PgUp`/`PgDn` scroll, `y`/`n` answer a
+pending approval when the input is empty, `Ctrl+C` quit. Build with
+`make tui`; zero-config on a host where the daemon already runs.
+
+The old in-process TUI at the repo root remains in-tree until the new one
+is verified and its deletion is approved; then root `main.v`/`ui.v` and the
+old `server/`/`session/`/`wire/`/`agent/` stack go away.
+
 ## systemd
 
 `daemon/vale-daemon.service` is a `--user` unit (`Restart=on-failure`).
