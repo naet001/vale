@@ -222,7 +222,8 @@ pub fn (c &Client) create_conversation(title string) !Conversation {
 }
 
 pub fn (c &Client) messages(conv string) ![]Message {
-	resp := c.request(.get, '/v1/conversations/${conv}/messages', '', 10 * time.second)!
+	// The API serves a conversation's messages at GET /v1/conversations/:id.
+	resp := c.request(.get, '/v1/conversations/${conv}', '', 10 * time.second)!
 	check_status(resp, 'list messages')!
 	decoded := json2.decode[MessagesResp](resp.body) or {
 		return error('invalid messages response: ${err}')
