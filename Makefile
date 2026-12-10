@@ -15,10 +15,10 @@ V      ?= v
 BIN    ?= vale
 PREFIX ?= $(HOME)/.local
 
-PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files ./wire ./session ./server ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api
-SRCS ?= main.v ui.v login.v daemon.v theme.v logging config turn provider tools agent render commands skills shell files wire session server daemon
+PKGS ?= ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files ./wire ./session ./server ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
+SRCS ?= main.v ui.v login.v daemon.v theme.v logging config turn provider tools agent render commands skills shell files wire session server daemon tui
 
-.PHONY: all build run test fmt prod install clean help daemon
+.PHONY: all build run test fmt prod install clean help daemon tui
 
 all: build
 
@@ -33,6 +33,10 @@ run: prod
 #   v vlib/db/sqlite/install_thirdparty_sqlite.vsh
 daemon:
 	$(V) -prod -o vale-daemon ./daemon
+
+# Terminal client for the daemon (tui/, see docs/daemon2.md).
+tui:
+	$(V) -prod -o vale-tui ./tui
 
 test:
 	$(V) test *.v $(PKGS)

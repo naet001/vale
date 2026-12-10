@@ -2,6 +2,7 @@
 main
 vale
 vale-daemon
+vale-tui
 *.exe
 *.exe~
 *.so
