@@ -25,13 +25,15 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
 - Before finishing: `make fmt` and `make test`.
 - `make test` runs the explicit package list (`./logging ./config ./turn
   ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler
-  ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state`). The
+  ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
+  ./tui/palette`). The
   list is explicit because `v test .` recurses into `bobatea/` and some of its
   tests do not compile.
 - Why `tui/` main-package code stays bobatea-only at the top level: V 0.5.2's
   test runner rejects a subpackage test that imports bobatea (its nested
   `lib/term/ui` module causes a duplicate `C.termios` declaration). All testable
-  logic lives in bobatea-free subpackages (`tui/client`, `tui/state`); `render/`
+  logic lives in bobatea-free subpackages (`tui/client`, `tui/state`,
+  `tui/palette`); `render/`
   likewise has no bobatea dependency. `tui/` itself carries no tests.
 - Tests compile each `*_test.v` separately, so the first run is slow. No network
   or API key is needed (the live long-poll test in `tui/client` is env-gated).
@@ -54,7 +56,9 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
   types; `tools/` tool implementations/schemas; `config/` XDG TOML + env;
   `logging/` diagnostic file logger; `turn/` `TurnEvent`/`CancelToken`
   primitives; `render/` markdown-to-styled-runs; `tui/client/` daemon HTTP
-  client + discovery; `tui/state/` pure event reducer; `skills/` skill registry
+  client + discovery; `tui/state/` pure event reducer; `tui/palette/` fuzzy
+  matching engine for the slash-command palette and `/resume` search;
+  `skills/` skill registry
   still used by the `tools/` `read_skill` path (not exposed by the daemon agent
   in v1). Frontends must not grow their own agent runtime; the daemon works
   with no frontend connected.
@@ -65,7 +69,8 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
   `tools`, `turn`, `config`; `daemon/queue` imports `daemon/agent`,
   `daemon/store`; `daemon/api` imports `daemon/agent`, `daemon/scheduler`,
   `daemon/store`; `tui/client` is a leaf; `tui/state` imports `tui/client`;
-  `tui` (main) imports `bobatea`, `tui/client`, `tui/state`, `render`. Do not
+  `tui/palette` imports `tui/client`; `tui` (main) imports `bobatea`,
+  `tui/client`, `tui/palette`, `tui/state`, `render`. Do not
   introduce a cycle: V has no circular imports.
 - The daemon never blocks on frontends: workers poll SQLite claims, the tick
   thread fires schedules/expires approvals, the API serves long-poll events

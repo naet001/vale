@@ -86,7 +86,8 @@ spawns or stops the daemon (systemd owns the lifecycle; the daemon runs
 | --- | --- |
 | `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`. No bobatea — unit-tested directly. |
 | `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model. No bobatea. |
-| `tui/main.v`, `tui/view.v` | bobatea shell: command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/help`, `/quit`), full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
+| `tui/palette` | Fuzzy matching engine: the slash-command registry and subsequence filtering/ranking for commands and `/resume` conversations. No bobatea. |
+| `tui/main.v`, `tui/view.v` | bobatea shell: command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/help`, `/quit`) via a bottom palette, full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
 
 Live updates come from a dedicated poller thread pushing messages into the
 bobatea program queue (a cmd-chain poller was tried and intermittently
@@ -94,17 +95,26 @@ stalled: a bare `CmdFn` returned from `update` runs synchronously on the
 update thread; even batched delivery proved fragile over long polls).
 
 Navigation is command-driven (Claude Code-style), not a sidebar: the header is
-just a connection dot + `vale`, every launch starts a fresh conversation, and
-slash commands in the input drive everything else. `/resume` opens a picker
-scoped to conversations started in the TUI's current directory (`a` toggles to
-all conversations); conversations record their creating frontend's cwd
-(`conversations.cwd`, schema v2). `/doctor` renders the daemon's
-`GET /v1/admin/doctor` report (database, counts, provider — never the key).
+just a connection dot + `vale`, every launch starts a fresh conversation (the
+empty transcript shows a one-line `new message` hint until the first message),
+and slash commands in the input drive everything else. Typing `/` opens a
+fuzzy command palette over the bottom rows (type to filter by name, keywords,
+or summary; `Tab` completes the highlighted command, `Enter` runs it, `Esc`
+clears the input; a bare `/` + `Enter` only completes). `/resume` opens the
+same palette in resume mode: the composer becomes the search box (an optional
+`/resume <text>` argument prefills it), fuzzy-matching conversation titles and
+cwds (score first, then newest), scoped to conversations started in the TUI's
+current directory — `Tab` toggles to all conversations. Conversations record
+their creating frontend's cwd (`conversations.cwd`, schema v2). `/doctor`
+renders the daemon's `GET /v1/admin/doctor` report (database, counts, provider
+— never the key).
 
-Keys: `PgUp`/`PgDn` and mouse wheel scroll (clamped at the history top),
-`y`/`n` answer a pending approval when the input is empty, `Esc` returns to
-chat / closes the picker, `Ctrl+C` quit. Build with `make tui`;
-zero-config on a host where the daemon already runs.
+Keys: while a palette is open, `↑`/`↓` select, `PgUp`/`PgDn` page, and the
+mouse wheel moves the selection; otherwise `PgUp`/`PgDn` and mouse wheel scroll
+(clamped at the history top). `y`/`n` answer a pending approval when the input
+is empty and no palette is open, `Esc` closes the palette / returns to chat,
+`Ctrl+C` quit. Build with `make tui`; zero-config on a host where the daemon
+already runs.
 
 The old in-process TUI and its supporting stack (`server/`, `session/`,
 `wire/`, root `agent/`, `commands/`, `shell/`, `files/`) were deleted once

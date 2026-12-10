@@ -155,7 +155,7 @@ source patch to this Vale repository; it belongs in the V checkout.
 
 ```sh
 make fmt
-make test     # v test ./logging ./config ./turn ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
+make test     # v test ./logging ./config ./turn ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state ./tui/palette
 ```
 
 The package list is explicit: `.` would recurse into the `bobatea/` dependency
@@ -163,7 +163,7 @@ as well. `tui/` is a `main` package importing bobatea and carries no tests:
 V 0.5.2's test runner rejects a subpackage test that imports bobatea (bobatea's
 nested `lib/term/ui` module causes a duplicate `C.termios` declaration). All
 testable logic lives in bobatea-free subpackages (`tui/client`, `tui/state`,
-and `render/`).
+`tui/palette`, and `render/`).
 
 The suite is split by package:
 
@@ -174,6 +174,7 @@ The suite is split by package:
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
 | `tui/state/state_test.v` | Event reducer: streaming assembly, approval lifecycle, run routing |
 | `tui/client/client_test.v` | Discovery/state-dir resolution (live long-poll test is env-gated) |
+| `tui/palette/palette_test.v` | Fuzzy subsequence scoring, command ranking, conversation title/cwd filtering |
 | `daemon/store/store_test.v` | SQLite store: runs, claims, approvals, schedules, events |
 | `daemon/scheduler/scheduler_test.v` | Cron parsing, next-fire, dom/dow semantics |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
