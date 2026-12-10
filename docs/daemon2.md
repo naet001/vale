@@ -43,11 +43,11 @@ All endpoints except `GET /healthz` require `Authorization: Bearer <token>`.
 
 ```
 GET  /healthz
-POST /v1/conversations                              {title} -> Conversation
+POST /v1/conversations                              {title, cwd?} -> Conversation
 GET  /v1/conversations
 GET  /v1/conversations/:id/messages
 POST /v1/conversations/:id/messages                 {text} -> 202 {run_id}
-POST /v1/runs                                       {prompt, conversation_id?, title?} -> 202
+POST /v1/runs                                       {prompt, conversation_id?, title?, cwd?} -> 202
 GET  /v1/runs | /v1/runs/:id
 POST /v1/runs/:id/approve                           {approved} 
 POST /v1/runs/:id/cancel
@@ -58,6 +58,7 @@ GET  /v1/facts
 POST /v1/facts                                      {key, value}
 DELETE /v1/facts/:key
 GET  /v1/events?after=<seq>&limit=<n>               -> {events, head_seq}
+GET  /v1/admin/doctor                           -> DoctorResp (counts, db, provider; no secrets)
 POST /v1/admin/shutdown
 ```
 
@@ -85,17 +86,25 @@ spawns or stops the daemon (systemd owns the lifecycle; the daemon runs
 | --- | --- |
 | `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`. No bobatea — unit-tested directly. |
 | `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model. No bobatea. |
-| `tui/main.v`, `tui/view.v` | bobatea shell: conversation sidebar, transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
+| `tui/main.v`, `tui/view.v` | bobatea shell: command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/help`, `/quit`), full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
 
 Live updates come from a dedicated poller thread pushing messages into the
 bobatea program queue (a cmd-chain poller was tried and intermittently
 stalled: a bare `CmdFn` returned from `update` runs synchronously on the
 update thread; even batched delivery proved fragile over long polls).
 
-Keys: `Tab` sidebar focus (↑/↓ move, Enter open, `n` new, `s`/`f`/`c`
-views), `Ctrl+B` sidebar toggle, `PgUp`/`PgDn` scroll, `y`/`n` answer a
-pending approval when the input is empty, `Ctrl+C` quit. Build with
-`make tui`; zero-config on a host where the daemon already runs.
+Navigation is command-driven (Claude Code-style), not a sidebar: the header is
+just a connection dot + `vale`, every launch starts a fresh conversation, and
+slash commands in the input drive everything else. `/resume` opens a picker
+scoped to conversations started in the TUI's current directory (`a` toggles to
+all conversations); conversations record their creating frontend's cwd
+(`conversations.cwd`, schema v2). `/doctor` renders the daemon's
+`GET /v1/admin/doctor` report (database, counts, provider — never the key).
+
+Keys: `PgUp`/`PgDn` and mouse wheel scroll (clamped at the history top),
+`y`/`n` answer a pending approval when the input is empty, `Esc` returns to
+chat / closes the picker, `Ctrl+C` quit. Build with `make tui`;
+zero-config on a host where the daemon already runs.
 
 The old in-process TUI and its supporting stack (`server/`, `session/`,
 `wire/`, root `agent/`, `commands/`, `shell/`, `files/`) were deleted once
