@@ -173,7 +173,7 @@ The suite is split by package:
 | `provider/provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
 | `tui/state/state_test.v` | Event reducer: streaming assembly, approval lifecycle, run routing |
-| `tui/client/client_test.v` | Discovery/state-dir resolution (live long-poll test is env-gated) |
+| `tui/client/client_test.v` | Discovery/state-dir resolution, error sanitizing/explanation (live long-poll test is env-gated) |
 | `tui/palette/palette_test.v` | Fuzzy subsequence scoring, command ranking, conversation title/cwd filtering |
 | `daemon/store/store_test.v` | SQLite store: runs, claims, approvals, schedules, events |
 | `daemon/scheduler/scheduler_test.v` | Cron parsing, next-fire, dom/dow semantics |

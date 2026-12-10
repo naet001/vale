@@ -84,7 +84,7 @@ spawns or stops the daemon (systemd owns the lifecycle; the daemon runs
 
 | Package | Responsibility |
 | --- | --- |
-| `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`. No bobatea — unit-tested directly. |
+| `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`, error sanitizing/explanation helpers. No bobatea — unit-tested directly. |
 | `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model. No bobatea. |
 | `tui/palette` | Fuzzy matching engine: the slash-command registry and subsequence filtering/ranking for commands and `/resume` conversations. No bobatea. |
 | `tui/main.v`, `tui/view.v` | bobatea shell: command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/help`, `/quit`) via a bottom palette, full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
@@ -107,7 +107,21 @@ cwds (score first, then newest), scoped to conversations started in the TUI's
 current directory — `Tab` toggles to all conversations. Conversations record
 their creating frontend's cwd (`conversations.cwd`, schema v2). `/doctor`
 renders the daemon's `GET /v1/admin/doctor` report (database, counts, provider
-— never the key).
+— never the key); when the daemon is unreachable it shows the humanized cause
+plus the raw error as wrapped detail lines.
+
+Connection loss is shown as a single status row above the composer separator
+(`⚠ daemon offline (<addr>) — connection refused · retrying`), never as raw
+multi-line transport text; the poller reports the first failure of an outage
+with its cause, and a reconnect flashes `✓ reconnected` for a few seconds.
+Enter while offline sends nothing and keeps the draft verbatim. Request
+failures inside a conversation (failed send/approve/load, unknown commands)
+become transient warn-colored transcript notes instead of the status row —
+a failed send restores the draft and drops its optimistic echo — while a
+failed first send (no conversation yet) uses the status row. Notes drop on
+conversation switch, `/new`, and successful resync. All dynamic single-row
+text (status, approvals, schedules, facts, palette rows) is sanitized to one
+line before drawing, since raw control characters would corrupt the frame.
 
 Keys: while a palette is open, `↑`/`↓` select, `PgUp`/`PgDn` page, and the
 mouse wheel moves the selection; otherwise `PgUp`/`PgDn` and mouse wheel scroll
