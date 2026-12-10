@@ -11,6 +11,8 @@ import time
 
 @[heap]
 pub struct Store {
+pub:
+	path string
 mut:
 	db  sqlite.DB
 	mu  &sync.Mutex = sync.new_mutex()
@@ -21,6 +23,7 @@ pub struct Conversation {
 pub:
 	id         string
 	title      string
+	cwd        string
 	created_at i64
 }
 
@@ -101,7 +104,7 @@ pub fn open_store(path string) !&Store {
 	db.exec('PRAGMA foreign_keys=ON;')!
 	db.exec('PRAGMA synchronous=NORMAL;')!
 	db.busy_timeout(5000)
-	mut s := &Store{ db: db }
+	mut s := &Store{ db: db, path: path }
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	s.migrate()!
@@ -110,7 +113,7 @@ pub fn open_store(path string) !&Store {
 
 fn (mut s Store) migrate() ! {
 	version := s.db.q_int('PRAGMA user_version;') or { 0 }
-	if version >= 1 {
+	if version >= 2 {
 		return
 	}
 	mut db := &s.db
@@ -118,20 +121,26 @@ fn (mut s Store) migrate() ! {
 	defer {
 		db.rollback() or {}
 	}
-	// sqlite3_prepare handles one statement at a time, so run DDL singly.
-	for stmt in schema_sql.split(';') {
-		trimmed := stmt.trim_space()
-		if trimmed != '' {
-			db.exec(trimmed)!
+	if version == 0 {
+		// sqlite3_prepare handles one statement at a time, so run DDL singly.
+		for stmt in schema_sql.split(';') {
+			trimmed := stmt.trim_space()
+			if trimmed != '' {
+				db.exec(trimmed)!
+			}
 		}
+	} else {
+		// v1 -> v2: conversations gain a cwd column (directory the creating
+		// frontend was running in; used for TUI /resume scoping).
+		db.exec("ALTER TABLE conversations ADD COLUMN cwd TEXT NOT NULL DEFAULT ''")!
 	}
-	db.exec('PRAGMA user_version=1;')!
+	db.exec('PRAGMA user_version=2;')!
 	db.commit()!
 }
 
 const schema_sql = "
 CREATE TABLE IF NOT EXISTS conversations (
-	id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+	id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS messages (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -187,28 +196,30 @@ fn row_int(row sqlite.Row, col string) !i64 {
 
 // --- conversations & messages -------------------------------------------
 
-pub fn (mut s Store) create_conversation(title string) !Conversation {
+pub fn (mut s Store) create_conversation(title string, cwd string) !Conversation {
 	s.mu.lock()
 	defer { s.mu.unlock() }
 	id := s.new_id('conv')
 	ts := now_ms()
-	s.db.exec_param_many('INSERT INTO conversations (id,title,created_at) VALUES (?,?,?)', [
+	s.db.exec_param_many('INSERT INTO conversations (id,title,cwd,created_at) VALUES (?,?,?,?)', [
 		id,
 		title,
+		cwd,
 		ts.str(),
 	])!
-	return Conversation{ id: id, title: title, created_at: ts }
+	return Conversation{ id: id, title: title, cwd: cwd, created_at: ts }
 }
 
 pub fn (mut s Store) list_conversations() ![]Conversation {
 	s.mu.lock()
 	defer { s.mu.unlock() }
-	rows := s.db.exec('SELECT id,title,created_at FROM conversations ORDER BY created_at DESC')!
+	rows := s.db.exec('SELECT id,title,cwd,created_at FROM conversations ORDER BY created_at DESC')!
 	mut out := []Conversation{}
 	for r in rows {
 		out << Conversation{
 			id:         row_str(r, 'id')
 			title:      row_str(r, 'title')
+			cwd:        row_str(r, 'cwd')
 			created_at: row_int(r, 'created_at') or { 0 }
 		}
 	}
@@ -593,4 +604,36 @@ pub fn (mut s Store) events_after(after i64, limit int) !([]Event, i64) {
 		head = row.get_string('n').i64()
 	}
 	return out, head
+}
+
+pub struct DoctorStats {
+pub:
+	conversations  int
+	schedules      int
+	facts          int
+	runs_queued    int
+	runs_running   int
+	runs_awaiting  int
+	schema_version int
+}
+
+// doctor_stats returns the counts /admin/doctor reports. Counts only — no
+// content ever leaves the store through this path.
+pub fn (mut s Store) doctor_stats() !DoctorStats {
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	count := fn (db sqlite.DB, query string) int {
+		row := db.exec_one(query) or { return 0 }
+		return row.get_string('n').int()
+	}
+	version := s.db.q_int('PRAGMA user_version;') or { 0 }
+	return DoctorStats{
+		conversations:  count(s.db, 'SELECT COUNT(*) AS n FROM conversations')
+		schedules:      count(s.db, 'SELECT COUNT(*) AS n FROM schedules')
+		facts:          count(s.db, 'SELECT COUNT(*) AS n FROM facts')
+		runs_queued:    count(s.db, "SELECT COUNT(*) AS n FROM runs WHERE state='queued'")
+		runs_running:   count(s.db, "SELECT COUNT(*) AS n FROM runs WHERE state='running'")
+		runs_awaiting:  count(s.db, "SELECT COUNT(*) AS n FROM runs WHERE state='awaiting_approval'")
+		schema_version: version
+	}
 }

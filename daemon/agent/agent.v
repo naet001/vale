@@ -28,6 +28,12 @@ mut:
 	max_steps        int           = 25
 }
 
+// provider_info reports what /admin/doctor may disclose: configured flag,
+// model, and base URL. Never the API key.
+pub fn (a &Agent) provider_info() (bool, string, string) {
+	return a.cfg.api_key != '' && a.cfg.model != '', a.cfg.model, a.cfg.base_url
+}
+
 pub fn new_agent(st &store.Store, cfg config.Config, workspace string) &Agent {
 	return &Agent{
 		store:     st
@@ -172,7 +178,7 @@ fn (mut a Agent) execute_tool(call provider.ToolCall) string {
 			if name == '' || cron_expr == '' || prompt == '' {
 				return 'error: name, cron, and prompt are all required'
 			}
-			convo := a.store.create_conversation(name) or {
+			convo := a.store.create_conversation(name, a.workspace) or {
 				return 'error: cannot create conversation: ${err}'
 			}
 			// Validate + compute next fire via the scheduler package is the

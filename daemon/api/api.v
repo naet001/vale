@@ -133,6 +133,7 @@ fn query_int(url string, key string, fallback int) int {
 
 struct CreateConversationReq {
 	title string
+	cwd   string
 }
 
 struct SendMessageReq {
@@ -143,6 +144,7 @@ struct CreateRunReq {
 	prompt          string
 	conversation_id string
 	title           string
+	cwd             string
 }
 
 struct CreateScheduleReq {
@@ -182,6 +184,25 @@ struct CancelResp {
 	state            string
 }
 
+struct ProviderInfo {
+	configured bool
+	model      string
+	base_url   string
+}
+
+struct DoctorResp {
+	ok             bool = true
+	db_path        string
+	schema_version int
+	conversations  int
+	schedules      int
+	facts          int
+	runs_queued    int
+	runs_running   int
+	runs_awaiting  int
+	provider       ProviderInfo
+}
+
 struct EventsResp {
 	events   []store.Event
 	head_seq i64
@@ -210,6 +231,12 @@ fn (h &Handler) handle(req http.Request) http.Response {
 	parts := path_parts(url)
 	if parts.len == 0 || parts[0] != 'v1' {
 		return err_resp('not_found', 'unknown route `${req.url}`')
+	}
+	if parts.len >= 2 && parts[1] == 'admin' && parts.len == 3 && parts[2] == 'doctor' {
+		if req.method != .get {
+			return err_resp('invalid', 'doctor requires GET')
+		}
+		return h.doctor()
 	}
 	if parts.len >= 2 && parts[1] == 'admin' && parts.len == 3 && parts[2] == 'shutdown' {
 		if req.method != .post {
@@ -254,7 +281,7 @@ fn (mut h Handler) conversations(req http.Request, parts []string) http.Response
 	if parts.len == 2 {
 		if req.method == .post {
 			body := json2.decode[CreateConversationReq](req.data) or { CreateConversationReq{} }
-			c := h.store.create_conversation(body.title) or {
+			c := h.store.create_conversation(body.title, body.cwd) or {
 				return err_resp('internal', '${err}')
 			}
 			return resp(201, convo_json(c))
@@ -307,7 +334,7 @@ fn (mut h Handler) runs(req http.Request, parts []string) http.Response {
 			}
 			mut convo_id := body.conversation_id
 			if convo_id == '' {
-				c := h.store.create_conversation(body.title) or {
+				c := h.store.create_conversation(body.title, body.cwd) or {
 					return err_resp('internal', '${err}')
 				}
 				convo_id = c.id
@@ -367,7 +394,7 @@ fn (mut h Handler) schedules(req http.Request, parts []string) http.Response {
 			}
 			mut convo_id := body.conversation_id
 			if convo_id == '' {
-				c := h.store.create_conversation(body.name) or {
+				c := h.store.create_conversation(body.name, '') or {
 					return err_resp('internal', '${err}')
 				}
 				convo_id = c.id
@@ -441,4 +468,24 @@ fn (mut h Handler) events(req http.Request) http.Response {
 		}
 		time.sleep(100 * time.millisecond)
 	}
+}
+
+fn (mut h Handler) doctor() http.Response {
+	stats := h.store.doctor_stats() or { return err_resp('internal', '${err}') }
+	configured, model, base_url := h.agent.provider_info()
+	return ok_resp(json2.encode(DoctorResp{
+		db_path:        h.store.path
+		schema_version: stats.schema_version
+		conversations:  stats.conversations
+		schedules:      stats.schedules
+		facts:          stats.facts
+		runs_queued:    stats.runs_queued
+		runs_running:   stats.runs_running
+		runs_awaiting:  stats.runs_awaiting
+		provider:       ProviderInfo{
+			configured: configured
+			model:      model
+			base_url:   base_url
+		}
+	}))
 }

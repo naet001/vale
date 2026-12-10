@@ -5,11 +5,12 @@ fn test_conversation_messages_facts() {
 		assert false, err.msg()
 		return
 	}
-	c := st.create_conversation('hello') or {
+	c := st.create_conversation('hello', '/home/u/proj') or {
 		assert false, err.msg()
 		return
 	}
 	assert c.id.len > 0
+	assert c.cwd == '/home/u/proj'
 	st.add_message(c.id, 'user', 'hi there', '', '') or {
 		assert false, err.msg()
 		return
@@ -54,7 +55,7 @@ fn test_run_lifecycle_and_claim_order() {
 		assert false, err.msg()
 		return
 	}
-	c := st.create_conversation('t') or {
+	c := st.create_conversation('t', '') or {
 		assert false, err.msg()
 		return
 	}
@@ -98,7 +99,7 @@ fn test_approval_expiry() {
 		assert false, err.msg()
 		return
 	}
-	c := st.create_conversation('t') or {
+	c := st.create_conversation('t', '') or {
 		assert false, err.msg()
 		return
 	}
@@ -135,7 +136,7 @@ fn test_schedules_due() {
 		assert false, err.msg()
 		return
 	}
-	c := st.create_conversation('t') or {
+	c := st.create_conversation('t', '') or {
 		assert false, err.msg()
 		return
 	}
@@ -188,5 +189,23 @@ fn test_events_after() {
 		return
 	}
 	assert events2.len == 0
+	st.close() or {}
+}
+
+fn test_doctor_stats_counts() {
+	mut st := open_store(':memory:') or {
+		assert false, err.msg()
+		return
+	}
+	st.create_conversation('a', '/x') or {
+		assert false, err.msg()
+		return
+	}
+	stats := st.doctor_stats() or {
+		assert false, err.msg()
+		return
+	}
+	assert stats.conversations == 1
+	assert stats.schema_version == 2
 	st.close() or {}
 }
