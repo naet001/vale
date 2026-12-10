@@ -89,13 +89,14 @@ is existing vale behavior and must not regress.
 The `Makefile` wraps the common commands:
 
 ```sh
-make build    # debug binary at ./vale
-make run      # build, then run the TUI
-make test     # root tests plus each package
+make build    # build vale-daemon and vale-tui (-prod)
+make run      # build, then run the TUI (daemon must already be running)
+make test     # each package's test suite
 make fmt      # format all of vale's sources
-make prod     # optimized -prod binary at ./vale
-make install  # build debug binary and install/update ~/.local/bin/vale
-make clean    # remove ./vale
+make daemon   # build only ./vale-daemon
+make tui      # build only ./vale-tui
+make install  # build and install both binaries to ~/.local/bin
+make clean    # remove built binaries
 make help     # list targets
 ```
 
@@ -154,14 +155,15 @@ source patch to this Vale repository; it belongs in the V checkout.
 
 ```sh
 make fmt
-make test     # v test *.v ./logging ./config ./turn ./provider ./tools ./agent ./render ./commands ./skills ./shell ./files
+make test     # v test ./logging ./config ./turn ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
 ```
 
 The package list is explicit: `.` would recurse into the `bobatea/` dependency
-as well. `ui.v` and its tests stay in the root `main` package because
+as well. `tui/` is a `main` package importing bobatea and carries no tests:
 V 0.5.2's test runner rejects a subpackage test that imports bobatea (bobatea's
-nested `lib/term/ui` module causes a duplicate `C.termios` declaration). Keep
-bobatea-dependent code in `main`; `render/` is deliberately bobatea-free.
+nested `lib/term/ui` module causes a duplicate `C.termios` declaration). All
+testable logic lives in bobatea-free subpackages (`tui/client`, `tui/state`,
+and `render/`).
 
 The suite is split by package:
 
@@ -169,15 +171,13 @@ The suite is split by package:
 | --- | --- |
 | `config/config_test.v` | XDG TOML and environment parsing and validation |
 | `provider/provider_test.v` | Request encoding, SSE parsing, stream assembly, retry policy, error decoding |
-| `agent/agent_test.v` | Turn loop, tool dispatch, mode gating, events, steering, cancellation, shell context |
 | `tools/tools_test.v` | read/write/edit/bash behavior, plan-mode allowlist and guards, truncation, timeout |
-| `shell/shell_test.v` | user shell execution, stderr merge, exit codes, truncation, timeout |
-| `files/files_test.v` | git index parsing, fallback walk ignores, path resolution and escape rejection |
-| `ui_test.v` (root) | Input editing and layout, keys, command/mention palettes, shell input, tick/spinner, streaming rendering, table width bounds |
+| `tui/state/state_test.v` | Event reducer: streaming assembly, approval lifecycle, run routing |
+| `tui/client/client_test.v` | Discovery/state-dir resolution (live long-poll test is env-gated) |
+| `daemon/store/store_test.v` | SQLite store: runs, claims, approvals, schedules, events |
+| `daemon/scheduler/scheduler_test.v` | Cron parsing, next-fire, dom/dow semantics |
 | `logging/log_test.v` | Levels, path resolution, previews, file writing, permissions |
-| `main_test.v` (root) | Quit key handling |
 | `render/render_test.v` | Markdown rendering and reflow, table layout, narrow fallback, display width |
-| `commands/commands_test.v` | Command registry, fuzzy scoring/filtering, `/init` prompt |
 
 Tests use temporary directories and a fake `Chatter`; they do not need network
 access or an API key. Config tests pass explicit paths to `load_config_from()` or
@@ -191,8 +191,10 @@ bobatea initializes a real terminal and queries its size. `script` and other
 pseudo-terminal wrappers can be unreliable; a real terminal or `tmux` works:
 
 ```sh
+# Start a scratch daemon first (the TUI is a pure client), e.g.:
+#   XDG_STATE_HOME=/tmp/vale-test VALE_DAEMON_ADDR=127.0.0.1:18765 VALE_DAEMON_TOKEN=test ./vale-daemon
 tmux new-session -d -s vale-test -x 100 -y 30 \
-  'VALE_API_KEY=dummy VALE_MODEL=test ./vale'
+  'VALE_DAEMON_ADDR=127.0.0.1:18765 VALE_DAEMON_TOKEN=test ./vale-tui'
 tmux capture-pane -p -t vale-test
 tmux send-keys -t vale-test Tab
 tmux kill-session -t vale-test
@@ -278,20 +280,15 @@ The API key and Authorization header are never logged. Use
 
 ```
 .
-├── main.v          entry point and wiring
-├── ui.v            bobatea model and rendering (root main package)
-├── ui_test.v       TUI tests (root main package)
-├── main_test.v     quit-key tests (root main package)
-├── agent/          conversation loop and modes
+├── daemon/         layered personal-assistant daemon (store/scheduler/agent/queue/api + main)
+├── tui/            bobatea terminal client (client/state subpackages + main shell)
 ├── provider/       OpenAI-compatible client and wire types
 ├── tools/          tool implementations and schemas
 ├── config/         TOML and environment configuration
 ├── logging/        diagnostic logger
-├── turn/           shared turn events, cancellation, steering
+├── turn/           shared turn events and cancellation primitives
+├── skills/         skill registry (used by tools read_skill path)
 ├── render/         markdown renderer (no bobatea dependency)
-├── commands/       command registry, fuzzy matcher, /init prompt
-├── shell/          user-run !/!! command execution
-├── files/          project file discovery and @ path resolution
 ├── bobatea/        tracked TUI dependency source
 ├── docs/           documentation
 ├── v.mod           module metadata
@@ -313,6 +310,7 @@ The API key and Authorization header are never logged. Use
 1. Implement `tool_<name>` in `tools/tools.v` and return a `ToolResult`.
 2. Add `<name>_tool_def()` with its JSON schema.
 3. Add it to `all_tool_defs()` and to `execute_tool`'s dispatch.
-4. Decide which mode may use it in `tool_defs_for`.
-5. Add unit tests for success, failure, and mode gating.
-6. Update `docs/tools.md` and `docs/modes.md` if behavior changes.
+4. Decide approval gating in `daemon/agent` (`needs_approval`) — `write`/`bash`
+   must stay gated; anything consequential joins them.
+5. Add unit tests for success and failure.
+6. Update `docs/tools.md` if behavior changes.

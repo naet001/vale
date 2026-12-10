@@ -1,8 +1,8 @@
 # Daemon v2 (personal assistant)
 
-`daemon/` is the new layered daemon, replacing the coding-agent runtime in
-`server/` + `session/` + `agent/`. The old packages remain in-tree until the
-TUI is migrated to the new API; nothing new should be built on them.
+`daemon/` is the layered daemon, replacing the coding-agent runtime that
+previously lived in `server/` + `session/` + the root `agent/` package (all
+deleted in the cleanup; see git history).
 
 ## Product
 
@@ -97,9 +97,10 @@ views), `Ctrl+B` sidebar toggle, `PgUp`/`PgDn` scroll, `y`/`n` answer a
 pending approval when the input is empty, `Ctrl+C` quit. Build with
 `make tui`; zero-config on a host where the daemon already runs.
 
-The old in-process TUI at the repo root remains in-tree until the new one
-is verified and its deletion is approved; then root `main.v`/`ui.v` and the
-old `server/`/`session/`/`wire/`/`agent/` stack go away.
+The old in-process TUI and its supporting stack (`server/`, `session/`,
+`wire/`, root `agent/`, `commands/`, `shell/`, `files/`) were deleted once
+this client was verified; `provider/`, `tools/`, `config/`, `logging/`,
+`turn/`, `render/`, and `skills/` remain in use.
 
 ## systemd
 
