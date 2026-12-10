@@ -1,6 +1,7 @@
 module agent
 
 import config
+import provider
 import store
 
 fn test_system_prompt_contains_protocol() {
@@ -37,4 +38,59 @@ fn test_build_messages_prepends_protocol_and_appends_facts() {
 	assert msgs[0].content.contains('## Problem-Solving Protocol')
 	assert msgs[0].content.contains('Facts about the user:')
 	assert msgs[0].content.contains('- timezone: Europe/Berlin')
+}
+
+fn test_steer_queue_roundtrip() {
+	st := store.open_store(':memory:') or { panic('store: ${err.msg()}') }
+	defer { st.close() or {} }
+	c := st.create_conversation('steer', '/tmp') or { panic('conversation: ${err.msg()}') }
+	run := st.create_run('', c.id, 'chat', 'hello') or { panic('run: ${err.msg()}') }
+	mut a := new_agent(st, config.Config{}, '')
+	// Unregistered runs cannot be steered.
+	assert !a.steer(run.id, 'too early')
+	q := a.register_steer(run.id)
+	assert a.steer(run.id, 'first steer')
+	assert a.steer(run.id, 'second steer')
+	assert q.len() == 2
+	assert a.drain_steers(run, q)
+	msgs := st.messages_for(c.id) or { panic('messages: ${err.msg()}') }
+	assert msgs.len == 2
+	assert msgs[0].role == 'user' && msgs[0].content == 'first steer'
+	assert msgs[1].role == 'user' && msgs[1].content == 'second steer'
+	events, _ := st.events_after(0, 10) or { panic('events: ${err.msg()}') }
+	assert events.len == 2 && events[0].kind == 'steer' && events[1].text == 'second steer'
+	// Empty drain reports nothing new.
+	assert !a.drain_steers(run, q)
+	a.unregister_steer(run.id)
+	assert !a.steer(run.id, 'too late')
+}
+
+fn test_process_pending_records_tool_start_and_result() {
+	st := store.open_store(':memory:') or { panic('store: ${err.msg()}') }
+	defer { st.close() or {} }
+	c := st.create_conversation('tools', '/tmp') or { panic('conversation: ${err.msg()}') }
+	run := st.create_run('', c.id, 'chat', 'remember this') or { panic('run: ${err.msg()}') }
+	mut a := new_agent(st, config.Config{}, '')
+	pending := PendingCall{
+		calls: [
+			provider.ToolCall{
+				id:       'call_1'
+				function: provider.FunctionCall{
+					name:      'remember_fact'
+					arguments: '{"key":"color","value":"blue"}'
+				}
+			},
+		]
+		index: 0
+	}
+	disposition := a.process_pending(run, pending, -1)
+	assert disposition == 'done'
+	events, _ := st.events_after(0, 10) or { panic('events: ${err.msg()}') }
+	assert events.len == 2
+	assert events[0].kind == 'tool_start'
+	assert events[0].text.starts_with('remember_fact: ')
+	assert events[1].kind == 'tool_result'
+	assert events[1].text.starts_with('remember_fact: remembered: color')
+	facts := st.list_facts() or { panic('facts: ${err.msg()}') }
+	assert facts.len == 1 && facts[0].value == 'blue'
 }

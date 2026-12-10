@@ -14,6 +14,7 @@ import net.http
 import os
 import provider
 import store
+import sync
 import time
 import tools
 import turn
@@ -26,12 +27,14 @@ mut:
 	workspace        string
 	approval_timeout time.Duration = 24 * time.hour
 	max_steps        int           = 25
+	steers_mu        &sync.Mutex   = sync.new_mutex()
+	steers           map[string]&turn.SteerQueue
 }
 
 // provider_info reports what /admin/doctor may disclose: configured flag,
-// model, and base URL. Never the API key.
-pub fn (a &Agent) provider_info() (bool, string, string) {
-	return a.cfg.api_key != '' && a.cfg.model != '', a.cfg.model, a.cfg.base_url
+// model, base URL, and reasoning effort. Never the API key.
+pub fn (a &Agent) provider_info() (bool, string, string, string) {
+	return a.cfg.api_key != '' && a.cfg.model != '', a.cfg.model, a.cfg.base_url, a.cfg.reasoning_effort
 }
 
 pub fn new_agent(st &store.Store, cfg config.Config, workspace string) &Agent {
@@ -39,7 +42,60 @@ pub fn new_agent(st &store.Store, cfg config.Config, workspace string) &Agent {
 		store:     st
 		cfg:       cfg
 		workspace: if workspace == '' { os.home_dir() } else { workspace }
+		steers:    {}
 	}
+}
+
+// --- Steering ---------------------------------------------------------------
+//
+// A front-end may send follow-up text while a run executes (for example,
+// text typed in the TUI while the model streams). The run registers a
+// SteerQueue for its lifetime; the API layer pushes into it via steer().
+// The run loop drains the queue into conversation history (persisted as
+// user messages plus a `steer` event) before each model request and once
+// more before finishing, so late-arriving text is never dropped. When a
+// run parks for approval the queue is drained and unregistered; steers
+// sent while parked are rejected by the API (state != running).
+
+fn (mut a Agent) register_steer(run_id string) &turn.SteerQueue {
+	q := turn.new_steer_queue()
+	a.steers_mu.lock()
+	a.steers[run_id] = q
+	a.steers_mu.unlock()
+	return q
+}
+
+fn (mut a Agent) unregister_steer(run_id string) {
+	a.steers_mu.lock()
+	a.steers.delete(run_id)
+	a.steers_mu.unlock()
+}
+
+// steer queues text for a currently running run. It returns false when no
+// queue is registered (run not executing right now).
+pub fn (a &Agent) steer(run_id string, text string) bool {
+	a.steers_mu.lock()
+	q := a.steers[run_id] or {
+		a.steers_mu.unlock()
+		return false
+	}
+	a.steers_mu.unlock()
+	q.push(text)
+	return true
+}
+
+// drain_steers persists everything queued so far as user messages (plus a
+// `steer` event each, in order) and reports whether anything was drained.
+fn (a &Agent) drain_steers(run store.Run, q &turn.SteerQueue) bool {
+	texts := q.take()
+	if texts.len == 0 {
+		return false
+	}
+	for text in texts {
+		a.store.add_message(run.convo, 'user', text, '', '') or {}
+		a.store.record_event(run.id, 'steer', text) or {}
+	}
+	return true
 }
 
 const system_prompt = "You are Vale, the user's personal assistant. You are helpful, concise, and direct. Remember what is in the conversation and the facts listed below; use the fact tools when the user asks you to remember or forget something. Use tools when they help; never claim to have done something you did not do. File writes and shell commands require the user's approval before they run, so explain briefly what you are about to do when you use them.
@@ -350,6 +406,10 @@ fn (mut a Agent) record_events(run store.Run, events chan turn.TurnEvent) {
 // run executes one claimed run to completion or to approval parking.
 // The run's user message must already be in the conversation history.
 pub fn (mut a Agent) run(run store.Run) {
+	steer_q := a.register_steer(run.id)
+	defer {
+		a.unregister_steer(run.id)
+	}
 	a.store.record_event(run.id, 'run_started', run.prompt) or {}
 	if a.cfg.api_key == '' || a.cfg.model == '' {
 		a.store.finish_run(run.id, 'failed', '', 'no provider configured; set VALE_API_KEY and VALE_MODEL') or {}
@@ -357,13 +417,18 @@ pub fn (mut a Agent) run(run store.Run) {
 		return
 	}
 	mut current := run
-	for step in 0 .. a.max_steps {
-		_ = step
+	mut step := 0
+	for step < a.max_steps {
+		step++
 		if a.store.cancel_requested(current.id) {
 			a.store.finish_run(current.id, 'cancelled', '', 'cancelled by user') or {}
 			a.store.record_event(current.id, 'run_cancelled', '') or {}
 			return
 		}
+		// Steering typed mid-turn joins the history before the next
+		// model request.
+		a.drain_steers(current, steer_q)
+		a.store.record_event(current.id, 'thinking', '') or {}
 		msgs := a.build_messages(current) or {
 			a.store.finish_run(current.id, 'failed', '', '${err}') or {}
 			return
@@ -389,6 +454,11 @@ pub fn (mut a Agent) run(run store.Run) {
 		}
 		a.store.add_message(current.convo, 'assistant', msg.content, calls_json, '') or {}
 		if msg.tool_calls.len == 0 {
+			// Text steered in while the final response streamed must
+			// still be answered: loop once more with it in history.
+			if a.drain_steers(current, steer_q) {
+				continue
+			}
 			a.store.finish_run(current.id, 'completed', msg.content, '') or {}
 			a.store.record_event(current.id, 'run_completed', msg.content) or {}
 			return
@@ -398,6 +468,9 @@ pub fn (mut a Agent) run(run store.Run) {
 		disposition := a.process_pending(current, pending, -1)
 		match disposition {
 			'paused' {
+				// Persist anything steered in during tool execution;
+				// it joins the history the resumed run will see.
+				a.drain_steers(current, steer_q)
 				return
 			}
 			'done' {
@@ -436,6 +509,11 @@ fn (mut a Agent) process_pending(run_in store.Run, pending_in PendingCall, initi
 		call := pending.calls[pending.index]
 		approved := answer == 1
 		decided := answer >= 0
+		if !decided {
+			// Live header for frontends; the resumed (decided) pass
+			// must not record a second one for the same call.
+			a.store.record_event(run.id, 'tool_start', '${call.function.name}: ${call.function.arguments}') or {}
+		}
 		if a.needs_approval(call.function.name) && !decided {
 			parked := PendingCall{ calls: pending.calls, index: pending.index }
 			deadline := time.now().unix_milli() + a.approval_timeout.milliseconds()

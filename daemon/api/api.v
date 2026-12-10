@@ -163,6 +163,10 @@ struct ApproveReq {
 	approved bool
 }
 
+struct SteerReq {
+	text string
+}
+
 struct ErrorDetail {
 	code    string
 	message string
@@ -188,6 +192,7 @@ struct ProviderInfo {
 	configured bool
 	model      string
 	base_url   string
+	effort     string
 }
 
 struct DoctorResp {
@@ -370,6 +375,20 @@ fn (mut h Handler) runs(req http.Request, parts []string) http.Response {
 		spawn h.agent.resume(parts[2], body.approved)
 		return resp(202, json2.encode(RunAccepted{ run_id: run.id }))
 	}
+	if parts.len == 4 && parts[3] == 'steer' && req.method == .post {
+		body := json2.decode[SteerReq](req.data) or { SteerReq{} }
+		if body.text.trim_space() == '' {
+			return err_resp('invalid', 'text is required')
+		}
+		run := h.store.get_run(parts[2]) or { return err_resp('not_found', '${err.msg()}') }
+		if run.state != 'running' {
+			return err_resp('conflict', 'run `${parts[2]}` is not running (state ${run.state}); start a new run instead')
+		}
+		if !h.agent.steer(parts[2], body.text) {
+			return err_resp('conflict', 'run `${parts[2]}` is no longer steerable')
+		}
+		return resp(202, json2.encode(RunAccepted{ run_id: run.id }))
+	}
 	if parts.len == 4 && parts[3] == 'cancel' && req.method == .post {
 		changed := h.store.request_cancel(parts[2]) or {
 			return err_resp('internal', '${err}')
@@ -472,7 +491,7 @@ fn (mut h Handler) events(req http.Request) http.Response {
 
 fn (mut h Handler) doctor() http.Response {
 	stats := h.store.doctor_stats() or { return err_resp('internal', '${err}') }
-	configured, model, base_url := h.agent.provider_info()
+	configured, model, base_url, effort := h.agent.provider_info()
 	return ok_resp(json2.encode(DoctorResp{
 		db_path:        h.store.path
 		schema_version: stats.schema_version
@@ -486,6 +505,7 @@ fn (mut h Handler) doctor() http.Response {
 			configured: configured
 			model:      model
 			base_url:   base_url
+			effort:     effort
 		}
 	}))
 }

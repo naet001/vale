@@ -61,6 +61,7 @@ pub fn (c CancelToken) is_cancelled() bool {
 
 // SteerQueue holds messages typed while a turn is running. The UI pushes from
 // the update thread; the turn drains the queue before its next model request.
+@[heap]
 pub struct SteerQueue {
 mut:
 	mu    &sync.Mutex = sync.new_mutex()
@@ -85,6 +86,10 @@ pub fn (mut q SteerQueue) clear() {
 	q.mu.lock()
 	q.items = []string{}
 	q.mu.unlock()
+}
+
+pub fn new_steer_queue() &SteerQueue {
+	return &SteerQueue{}
 }
 
 pub fn (q SteerQueue) len() int {
