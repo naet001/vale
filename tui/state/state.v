@@ -129,6 +129,21 @@ pub fn (mut s State) add_local_user(conv string, text string) {
 	s.blocks[conv] = bs
 }
 
+// remove_last_user deletes the most recent user block with the given text
+// (used to roll back the optimistic echo of a send that failed).
+pub fn (mut s State) remove_last_user(conv string, text string) {
+	mut bs := s.blocks[conv] or { return }
+	mut idx := bs.len - 1
+	for idx >= 0 {
+		if bs[idx].kind == .user && bs[idx].text == text {
+			bs.delete(idx)
+			break
+		}
+		idx--
+	}
+	s.blocks[conv] = bs
+}
+
 pub fn (s &State) blocks_for(conv string) []Block {
 	return s.blocks[conv] or { []Block{} }
 }

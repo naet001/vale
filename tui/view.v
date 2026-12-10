@@ -157,6 +157,12 @@ fn (mut app App) chat_lines(width int) []DispLine {
 			out << DispLine{ segs: [Seg{ text: line, color: c_text() }] }
 		}
 	}
+	// Transient failure/local-feedback notes (sanitized one-liners).
+	for note in app.notes {
+		for line in wrap_text('⚠ ${note}', width) {
+			out << DispLine{ segs: [Seg{ text: line, color: c_warn() }] }
+		}
+	}
 	return out
 }
 
@@ -177,24 +183,33 @@ fn pad_right(text string, width int) string {
 	return text + ' '.repeat(width - w)
 }
 
+// footer_reserve is the number of rows reserved directly above the input
+// separator: the status row (when shown) plus the two approval-banner rows
+// (chat view with a parked approval). The body height and the palette panel
+// bottom are both derived from it so neither overwrites the footer rows.
+fn (app &App) footer_reserve() int {
+	mut rows := 0
+	if app.status != '' {
+		rows++
+	}
+	if app.view == .chat {
+		pending_run, _ := app.st.pending_approval_for(app.st.active)
+		if pending_run != '' {
+			rows += 2
+		}
+	}
+	return rows
+}
+
 // draw_palette paints the active bottom palette (command mode or resume
-// mode) just above the notice/approval rows, over the transcript's bottom
-// rows. The panel bottom is computed so it never overwrites the notice row
-// (input_y-1) or the two approval-banner rows (input_y-1, input_y-2).
+// mode) just above the footer rows, over the transcript's bottom rows. The
+// panel bottom is computed from footer_reserve so it never overwrites the
+// status row or the approval banner.
 fn (mut app App) draw_palette(mut ctx bobatea.Context, width int, input_y int) {
 	if !app.palette_open() {
 		return
 	}
-	mut end_y := input_y
-	if app.notice != '' {
-		end_y = input_y - 1
-	}
-	if app.view == .chat {
-		pending_run, _ := app.st.pending_approval_for(app.st.active)
-		if pending_run != '' && end_y > input_y - 2 {
-			end_y = input_y - 2
-		}
-	}
+	end_y := input_y - app.footer_reserve()
 	body_top := 2
 	avail := end_y - body_top
 	if avail < 1 {
@@ -284,7 +299,7 @@ fn (mut app App) draw_resume_palette(mut ctx bobatea.Context, body_width int, en
 		'resume — ${app.cwd} (tab: all) · ${list.len}/${scoped_total}'
 	}
 	ctx.set_color(c_text())
-	ctx.draw_text(0, top, clip(title, body_width))
+	ctx.draw_text(0, top, clip(one_line(title), body_width))
 	ctx.reset_color()
 	if list.len == 0 {
 		ctx.set_color(c_dim())
@@ -314,7 +329,7 @@ fn (mut app App) draw_resume_palette(mut ctx bobatea.Context, body_width int, en
 			if label == '' {
 				label = c.id
 			}
-			text := clip('${sel}${mark} ${label}   ${c.cwd}   ${fmt_ms(c.created_at)}', body_width)
+			text := clip(one_line('${sel}${mark} ${label}   ${c.cwd}   ${fmt_ms(c.created_at)}'), body_width)
 			if i == selected {
 				bobatea.paint_text_on_background(mut ctx, 0, row, c_text(), col(0x1e, 0x1e, 0x1e),
 					pad_right(text, body_width))
@@ -364,19 +379,12 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	ctx.draw_text(0, 1, '─'.repeat(width))
 	ctx.reset_color()
 
-	// Main pane.
+	// Main pane. Reserve the footer rows above the separator (status row
+	// and/or approval banner) so the transcript never draws underneath them.
 	body_top := 2
-	mut body_h := input_y - body_top - 1
+	mut body_h := input_y - app.footer_reserve() - body_top
 	if body_h < 1 {
 		body_h = 1
-	}
-	// Reserve the two banner rows above the input when an approval is
-	// pending, so the transcript never draws underneath the prompt.
-	if app.view == .chat {
-		pending_run, _ := app.st.pending_approval_for(app.st.active)
-		if pending_run != '' && body_h > 3 {
-			body_h -= 2
-		}
 	}
 	if app.view == .chat {
 		lines := app.chat_lines(main_w)
@@ -459,7 +467,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 		if approval_run != '' {
 			pending := approval_pending
 			ctx.set_color(c_warn())
-			ctx.draw_text(main_x, input_y - 1, clip('⚠ approval needed: ${pending}', main_w))
+			ctx.draw_text(main_x, input_y - 1, clip(one_line('⚠ approval needed: ${pending}'), main_w))
 			ctx.reset_color()
 			ctx.set_color(c_dim())
 			ctx.draw_text(main_x, input_y - 2, '[y] approve   [n] reject')
@@ -482,14 +490,14 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			}
 			next_str := fmt_ms(sch.next_fire)
 			ctx.set_color(c_text())
-			ctx.draw_text(main_x, y, clip('${sch.name}  `${sch.cron}`  next: ${next_str}', main_w))
+			ctx.draw_text(main_x, y, clip(one_line('${sch.name}  `${sch.cron}`  next: ${next_str}'), main_w))
 			ctx.reset_color()
 			y++
 			if y >= body_top + body_h {
 				break
 			}
 			ctx.set_color(c_dim())
-			ctx.draw_text(main_x, y, clip('  ${sch.prompt}', main_w))
+			ctx.draw_text(main_x, y, clip(one_line('  ${sch.prompt}'), main_w))
 			ctx.reset_color()
 			y++
 		}
@@ -509,7 +517,7 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 				break
 			}
 			ctx.set_color(c_text())
-			ctx.draw_text(main_x, y, clip('${f.key} = ${f.value}', main_w))
+			ctx.draw_text(main_x, y, clip(one_line('${f.key} = ${f.value}'), main_w))
 			ctx.reset_color()
 			y++
 		}
@@ -525,14 +533,28 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 			ctx.reset_color()
 		}
 		for line in app.doctor_lines {
-			if y >= body_top + body_h {
+			line_color := if line.starts_with('✗') {
+				c_err()
+			} else if line.starts_with('·') {
+				c_dim()
+			} else {
+				c_text()
+			}
+			// Wrap long lines (raw error detail) instead of clipping them.
+			mut done := false
+			for wl in wrap_text(one_line(line), main_w) {
+				if done || y >= body_top + body_h {
+					done = true
+					break
+				}
+				ctx.set_color(line_color)
+				ctx.draw_text(main_x, y, wl)
+				ctx.reset_color()
+				y++
+			}
+			if done {
 				break
 			}
-			line_color := if line.starts_with('✗') { c_err() } else { c_text() }
-			ctx.set_color(line_color)
-			ctx.draw_text(main_x, y, clip(line, main_w))
-			ctx.reset_color()
-			y++
 		}
 	} else {
 		mut y := body_top
@@ -565,10 +587,14 @@ fn (mut app App) view(mut ctx bobatea.Context) {
 	}
 	_ = state.BlockKind.user
 
-	// Notice line.
-	if app.notice != '' {
-		ctx.set_color(c_err())
-		ctx.draw_text(main_x, input_y - 1, clip(app.notice, main_w))
+	// Status row: connectivity (offline/reconnected) or a local request
+	// failure with no conversation to annotate. It is the topmost footer
+	// row, above the approval banner when one is pending.
+	if app.status != '' {
+		row := input_y - app.footer_reserve()
+		status_color := if app.status_kind == .reconnected { c_accent() } else { c_err() }
+		ctx.set_color(status_color)
+		ctx.draw_text(main_x, row, clip(one_line(app.status), main_w))
 		ctx.reset_color()
 	}
 

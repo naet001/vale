@@ -91,6 +91,24 @@ fn test_conversations_for_cwd() {
 	assert s.conversations_for_cwd('/nowhere', false).len == 0
 }
 
+fn test_remove_last_user() {
+	mut s := new_state()
+	s.add_local_user('c1', 'keep me')
+	s.add_local_user('c1', 'failed send')
+	s.add_local_user('c1', 'failed send')
+	s.remove_last_user('c1', 'failed send')
+	blocks := s.blocks_for('c1')
+	assert blocks.len == 2
+	assert blocks[1].text == 'failed send'
+	s.remove_last_user('c1', 'failed send')
+	s.remove_last_user('c1', 'not there')
+	blocks2 := s.blocks_for('c1')
+	assert blocks2.len == 1
+	assert blocks2[0].text == 'keep me'
+	// Missing conversations are a no-op.
+	s.remove_last_user('nope', 'x')
+}
+
 fn test_active_run_detection() {
 	mut s := new_state()
 	s.apply_event(ev(1, 'run_1', 'conv_1', 'run_started', ''))

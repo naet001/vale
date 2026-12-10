@@ -19,6 +19,18 @@ enum ViewKind {
 	help
 }
 
+// StatusKind classifies the one-line footer status above the separator.
+// Connectivity (offline/reconnected) is owned by the poller; request is a
+// local failure (e.g. a failed first send) cleared by the next successful
+// send. Request failures inside a conversation go to transcript notes
+// instead (see App.notes).
+enum StatusKind {
+	none
+	offline
+	reconnected
+	request
+}
+
 // palette_max_rows caps how many palette entries are visible at once; the
 // same value is the PgUp/PgDn page size while a palette is open.
 const palette_max_rows = 8
@@ -39,7 +51,9 @@ pub mut:
 	follow       bool = true
 	last_lines   int
 	last_body_h  int
-	notice       string
+	status       string
+	status_kind  StatusKind = .none
+	notes        []string
 	win_width    int
 	win_height   int
 }
@@ -66,6 +80,13 @@ struct StatusMsg {
 
 struct ResyncMsg {}
 
+struct StatusClearMsg {}
+
+struct FetchFailMsg {
+	conv string
+	err  string
+}
+
 struct SentMsg {
 	conv   string
 	run_id string
@@ -89,8 +110,51 @@ struct RefreshMsg {
 	err           string
 }
 
-fn tick_interval() time.Duration {
-	return 80 * time.millisecond
+// one_line flattens display text to a single safe line (see client.sanitize);
+// defined here so view.v does not need its own tui.client import.
+fn one_line(s string) string {
+	return client.sanitize(s)
+}
+
+// show_offline sets the connectivity status from a raw error ('' for a
+// generic offline state with no cause yet).
+fn (mut app App) show_offline(raw string) {
+	app.status_kind = .offline
+	cause := client.explain_error(raw)
+	if cause == '' {
+		app.status = '⚠ daemon offline (${app.cl.host()}) · retrying'
+	} else {
+		app.status = '⚠ daemon offline (${app.cl.host()}) — ${cause} · retrying'
+	}
+}
+
+// show_not_sent rewords the offline status after an Enter that was not sent;
+// the draft stays in the composer untouched.
+fn (mut app App) show_not_sent() {
+	app.status_kind = .offline
+	app.status = '⚠ not sent — daemon offline (${app.cl.host()}) · retrying'
+}
+
+fn (mut app App) show_request_status(text string) {
+	app.status_kind = .request
+	app.status = text
+}
+
+fn (mut app App) clear_request_status() {
+	if app.status_kind == .request {
+		app.status_kind = .none
+		app.status = ''
+	}
+}
+
+// add_note appends a sanitized one-line failure note to the transcript.
+// Notes are flat (not per-conversation) and drop on conversation switch,
+// /new, and successful resync.
+fn (mut app App) add_note(text string) {
+	clean := client.sanitize(text)
+	if clean != '' {
+		app.notes << clean
+	}
 }
 
 fn (mut app App) load_cmd() bobatea.Cmd {
@@ -105,7 +169,9 @@ fn (mut app App) load_cmd() bobatea.Cmd {
 		act := active
 		mut msgs := []client.Message{}
 		if act != '' {
-			msgs = cl.messages(act) or { []client.Message{} }
+			msgs = cl.messages(act) or {
+				return FetchFailMsg{ conv: act, err: err.msg() }
+			}
 		}
 		return LoadedMsg{
 			conversations: convos
@@ -139,7 +205,11 @@ fn (mut app App) doctor_cmd() bobatea.Cmd {
 	cl := app.cl
 	return bobatea.cmd_fn(fn [cl] () bobatea.Msg {
 		d := cl.doctor() or {
-			return DoctorMsg{ lines: ['✗ daemon unreachable: ${err.msg()}'] }
+			mut lines := ['✗ daemon unreachable — ${client.explain_error(err.msg())}']
+			for detail in client.detail_lines(err.msg()) {
+				lines << '· ${detail}'
+			}
+			return DoctorMsg{ lines: lines }
 		}
 		mut lines := []string{}
 		lines << '✓ daemon reachable (auth ok)'
@@ -167,10 +237,15 @@ fn poll_loop(prog &bobatea.App, cl &client.Client) {
 	after = head_at_start
 	mut connected := cl.health()
 	prog.send(StatusMsg{ connected: connected })
+	// The first failure of an outage is always reported with its cause, even
+	// when the daemon was already down at startup (health said so, but with
+	// no error text); repeat failures while down stay silent.
+	mut failure_reported := false
 	mut backoff_ms := i64(250)
 	for {
 		events, _head := cl.events(after, 200, 10000) or {
-			if connected {
+			if !failure_reported {
+				failure_reported = true
 				connected = false
 				prog.send(StatusMsg{ connected: false, err: err.msg() })
 			}
@@ -180,6 +255,7 @@ fn poll_loop(prog &bobatea.App, cl &client.Client) {
 			}
 			continue
 		}
+		failure_reported = false
 		backoff_ms = 250
 		if !connected {
 			connected = true
@@ -196,7 +272,9 @@ fn poll_loop(prog &bobatea.App, cl &client.Client) {
 fn (mut app App) messages_cmd(conv string) bobatea.Cmd {
 	cl := app.cl
 	return bobatea.cmd_fn(fn [cl, conv] () bobatea.Msg {
-		msgs := cl.messages(conv) or { []client.Message{} }
+		msgs := cl.messages(conv) or {
+			return FetchFailMsg{ conv: conv, err: err.msg() }
+		}
 		return LoadedMsg{
 			messages: msgs
 			active:   conv
@@ -252,7 +330,16 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 			app.st.set_schedules(msg.schedules)
 			app.st.set_facts(msg.facts)
 			app.st.set_connected(true)
+		} else if msg.err != '' {
+			text := 'sync failed — ${client.explain_error(msg.err)}'
+			if app.st.active != '' {
+				app.add_note(text)
+			} else {
+				app.show_request_status('⚠ ${text}')
+			}
 		}
+	} else if msg is FetchFailMsg {
+		app.add_note('could not load conversation — ${client.explain_error(msg.err)}')
 	} else if msg is EventsMsg {
 		app.st.set_connected(true)
 		for ev in msg.events {
@@ -265,11 +352,21 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 			app.scroll = 0
 		}
 	} else if msg is StatusMsg {
+		was_connected := app.st.connected
 		app.st.set_connected(msg.connected)
-		if msg.connected {
-			app.notice = ''
-		} else {
-			app.notice = 'daemon unreachable (${msg.err}); retrying…'
+		if !msg.connected {
+			app.show_offline(msg.err)
+		} else if !was_connected && app.status_kind == .offline {
+			app.status_kind = .reconnected
+			app.status = '✓ reconnected'
+			cmd = bobatea.tick(3 * time.second, fn (_t time.Time) bobatea.Msg {
+				return StatusClearMsg{}
+			})
+		}
+	} else if msg is StatusClearMsg {
+		if app.status_kind == .reconnected {
+			app.status_kind = .none
+			app.status = ''
 		}
 	} else if msg is ResyncMsg {
 		cmd = app.load_cmd()
@@ -277,7 +374,7 @@ pub fn (mut app App) update(msg bobatea.Msg) (bobatea.Model, bobatea.Cmd) {
 		cmd = app.handle_sent(msg)
 	} else if msg is ApproveMsg {
 		if msg.err != '' {
-			app.notice = msg.err
+			app.add_note('approval response failed — ${client.explain_error(msg.err)}')
 		}
 	} else if msg is DoctorMsg {
 		app.doctor_lines = msg.lines.clone()
@@ -299,11 +396,14 @@ pub fn (mut app App) clone() bobatea.Model {
 fn (mut app App) handle_loaded(msg LoadedMsg) bobatea.Cmd {
 	if !msg.ok {
 		app.st.set_connected(false)
-		app.notice = 'daemon unreachable (${msg.err}); retrying…'
+		app.show_offline(msg.err)
 		return bobatea.no_cmd
 	}
 	app.st.set_connected(true)
-	app.notice = ''
+	app.clear_request_status()
+	// A successful load is either a resync or a conversation switch (via
+	// /resume): transient notes from the previous context drop here.
+	app.notes = []
 	if msg.conversations.len > 0 {
 		app.st.set_conversations(msg.conversations)
 	}
@@ -318,11 +418,30 @@ fn (mut app App) handle_loaded(msg LoadedMsg) bobatea.Cmd {
 
 fn (mut app App) handle_sent(msg SentMsg) bobatea.Cmd {
 	if msg.err != '' {
-		app.notice = msg.err
+		// Restore the draft (submit cleared the composer optimistically) so
+		// a transient failure never eats the message, and roll back the
+		// optimistic user block for existing conversations.
+		if app.input.len == 0 {
+			app.input = msg.text.runes()
+			app.cursor = app.input.len
+		}
+		if msg.conv != '' {
+			app.st.remove_last_user(msg.conv, msg.text)
+		}
+		text := 'send failed — ${client.explain_error(msg.err)}'
+		if msg.conv != '' {
+			app.add_note(text)
+		} else {
+			// No conversation to attach the note to yet.
+			app.show_request_status('⚠ ${text}')
+		}
 		return bobatea.no_cmd
 	}
-	app.notice = ''
+	app.clear_request_status()
 	if msg.conv != '' {
+		if msg.conv != app.st.active {
+			app.notes = []
+		}
 		app.st.ensure_conversation(msg.conv, '')
 		app.st.set_active(msg.conv)
 		// The optimistic user block was only added for existing
@@ -343,6 +462,11 @@ fn (mut app App) submit() bobatea.Cmd {
 		app.input = []
 		app.cursor = 0
 		return app.handle_command(text)
+	}
+	if !app.st.connected {
+		// Known offline: keep the draft exactly as typed, send nothing.
+		app.show_not_sent()
+		return bobatea.no_cmd
 	}
 	app.input = []
 	app.cursor = 0
@@ -456,7 +580,7 @@ fn (mut app App) submit_palette() bobatea.Cmd {
 	}
 	matches := app.command_matches()
 	if matches.len == 0 {
-		app.notice = 'unknown command `/${query}` (try /help)'
+		app.add_note('unknown command `/${query}` (try /help)')
 		return bobatea.no_cmd
 	}
 	sel := app.clamp_palette_sel(matches.len)
@@ -546,6 +670,7 @@ fn (mut app App) handle_resume_key(key string, msg bobatea.KeyMsg) bobatea.Cmd {
 			app.close_resume()
 			app.input = []
 			app.cursor = 0
+			app.notes = []
 			app.st.set_active(conv.id)
 			app.view = .chat
 			app.follow = true
@@ -638,7 +763,8 @@ fn (mut app App) run_command(name string, arg string) bobatea.Cmd {
 			app.view = .chat
 			app.follow = true
 			app.scroll = 0
-			app.notice = ''
+			app.clear_request_status()
+			app.notes = []
 		}
 		'resume' {
 			app.open_resume(arg)
@@ -664,7 +790,7 @@ fn (mut app App) run_command(name string, arg string) bobatea.Cmd {
 			return bobatea.quit()
 		}
 		else {
-			app.notice = 'unknown command `/${name}` (try /help)'
+			app.add_note('unknown command `/${name}` (try /help)')
 		}
 	}
 	return bobatea.no_cmd
@@ -825,11 +951,13 @@ fn main() {
 		st:  st
 		cwd: cl.cwd
 	}
+	if !st.connected {
+		app.show_offline('')
+	}
 	mut program := bobatea.new_program(mut app, mouse: true)
 	spawn poll_loop(&program, cl)
 	program.run() or {
 		eprintln('vale-tui: ${err}')
 		exit(1)
 	}
-	_ = tick_interval
 }
