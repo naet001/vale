@@ -17,7 +17,7 @@ API clients — they never touch the database.
 | --- | --- |
 | `daemon/store` | The only SQLite layer. One connection behind a mutex, WAL, `BEGIN IMMEDIATE` write transactions, parameterized queries, `PRAGMA user_version` migrations. Tables: conversations, messages, facts, schedules, runs, events. |
 | `daemon/scheduler` | Pure cron engine: 5-field expressions (`*`, lists, ranges, steps), Vixie dom/dow OR semantics, next-fire search. No state, no threads. |
-| `daemon/agent` | Executes one run (chat message, cron firing, or background job) as an agent turn: context = system prompt + explicit facts + conversation history. Tools: `read`, `write`, `bash`, `fetch`, schedule management, fact memory. |
+| `daemon/agent` | Executes one run (chat message, cron firing, or background job) as an agent turn: context = problem-solving-protocol system prompt + explicit facts + conversation history. Tools: `read`, `write`, `bash`, `fetch`, schedule management, fact memory. |
 | `daemon/queue` | Worker pool (default 2). Polls the store, claims runs atomically, executes them concurrently across conversations. |
 | `daemon/api` | HTTP/JSON on loopback with bearer-token auth. The only frontend surface. |
 | `daemon/main.v` | Supervisor: state dir, token file (0600), config (lenient — the daemon starts without provider credentials; runs then fail clearly), 1s tick loop, graceful shutdown via `/v1/admin/shutdown`. |
