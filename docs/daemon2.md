@@ -50,6 +50,7 @@ POST /v1/conversations/:id/messages                 {text} -> 202 {run_id}
 POST /v1/runs                                       {prompt, conversation_id?, title?, cwd?} -> 202
 GET  /v1/runs | /v1/runs/:id
 POST /v1/runs/:id/approve                           {approved} 
+POST /v1/runs/:id/steer                             {text} -> 202 (409 unless running)
 POST /v1/runs/:id/cancel
 GET  /v1/schedules
 POST /v1/schedules                                  {name, cron, prompt, conversation_id?}
@@ -84,10 +85,11 @@ spawns or stops the daemon (systemd owns the lifecycle; the daemon runs
 
 | Package | Responsibility |
 | --- | --- |
-| `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls, long-poll `events()`, error sanitizing/explanation helpers. No bobatea — unit-tested directly. |
-| `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model. No bobatea. |
-| `tui/palette` | Fuzzy matching engine: the slash-command registry and subsequence filtering/ranking for commands and `/resume` conversations. No bobatea. |
-| `tui/main.v`, `tui/view.v` | bobatea shell: command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/help`, `/quit`) via a bottom palette, full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
+| `tui/client` | Discovery (`VALE_DAEMON_ADDR`, `VALE_DAEMON_TOKEN`, token file), typed HTTP calls (including `steer()` and `cancel()`), long-poll `events()`, error sanitizing/explanation helpers. No bobatea — unit-tested directly. |
+| `tui/state` | Pure reducer: daemon events → conversations/blocks/runs/approvals view model, including rich tool blocks (paired `tool_start`/`tool_result`, persisted `tool_calls` on resume), collapsed `Thought for …` blocks for reasoning turns, and steer echo de-duplication. No bobatea. |
+| `tui/palette` | Fuzzy matching engine: the slash-command registry (including `/cancel`) and subsequence filtering/ranking for commands and `/resume` conversations. No bobatea. |
+| `tui/composer` | Pure multi-line composer layout: hard-wrapped rows, explicit newlines, cursor row/column, vertical cursor motion. No bobatea. |
+| `tui/main.v`, `tui/view.v` | bobatea shell rebuilt around the old in-process TUI's interaction model: model/effort header, always-on footer status line with an 80 ms spinner tick while a run is live, multi-line composer (`Shift+Enter` newline, arrows move the cursor), tool blocks with status icons and click-to-expand output, steering (Enter while a run streams queues text into it via `POST /v1/runs/:id/steer`), command-driven navigation (`/new`, `/resume`, `/doctor`, `/schedules`, `/facts`, `/cancel`, `/help`, `/quit`) via a bottom palette, full-width transcript (raw while streaming, markdown via `render/` when complete), inline y/n approval banner, read-only schedules/facts views, disconnected banner with poller-thread retry. |
 
 Live updates come from a dedicated poller thread pushing messages into the
 bobatea program queue (a cmd-chain poller was tried and intermittently
@@ -95,7 +97,7 @@ stalled: a bare `CmdFn` returned from `update` runs synchronously on the
 update thread; even batched delivery proved fragile over long polls).
 
 Navigation is command-driven (Claude Code-style), not a sidebar: the header is
-just a connection dot + `vale`, every launch starts a fresh conversation (the
+a connection dot + `vale` + model/effort, every launch starts a fresh conversation (the
 empty transcript shows a one-line `new message` hint until the first message),
 and slash commands in the input drive everything else. Typing `/` opens a
 fuzzy command palette over the bottom rows (type to filter by name, keywords,
@@ -125,10 +127,24 @@ line before drawing, since raw control characters would corrupt the frame.
 
 Keys: while a palette is open, `↑`/`↓` select, `PgUp`/`PgDn` page, and the
 mouse wheel moves the selection; otherwise `PgUp`/`PgDn` and mouse wheel scroll
-(clamped at the history top). `y`/`n` answer a pending approval when the input
-is empty and no palette is open, `Esc` closes the palette / returns to chat,
-`Ctrl+C` quit. Build with `make tui`; zero-config on a host where the daemon
-already runs.
+(clamped at the history top), and `↑`/`↓` move the composer cursor between
+visual rows (falling back to transcript scrolling on a single-row draft).
+`Shift+Enter` inserts a newline (the composer grows to at most 8 rows, then
+scrolls internally). `y`/`n` answer a pending approval when the input is
+empty and no palette is open. `Esc` closes the palette, returns to chat, or
+clears the draft. `Ctrl+C` clears the draft, then cancels the live run
+(`POST /v1/runs/:id/cancel`, same as `/cancel`); `Ctrl+D` on an empty draft
+quits. Clicking a tool header toggles its output. The header shows the
+connection dot plus the daemon's provider model and reasoning effort (from
+`/v1/admin/doctor`'s provider info); the footer status row is always
+reserved and shows spinner activity (`thinking…`/`working…` with the run's
+retry activity when set) while a run streams. Reasoning text itself is
+never persisted or replayed — the daemon records `thinking` and
+empty-text `reasoning_delta` events, `tool_start` (name + arguments) before
+each tool executes, and `steer` events for steered text — so the TUI renders
+a live `Thinking…` header that collapses to `Thought for 12s` only when
+reasoning actually streamed. Build with `make tui`; zero-config on a host
+where the daemon already runs.
 
 The old in-process TUI and its supporting stack (`server/`, `session/`,
 `wire/`, root `agent/`, `commands/`, `shell/`, `files/`) were deleted once

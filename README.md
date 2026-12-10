@@ -110,46 +110,51 @@ When logging is enabled, the startup transcript shows the active log path. See
 [docs/development.md](docs/development.md#debugging-a-turn) for a debugging
 recipe.
 
-## Commands
+## Terminal client
 
-Type `/` at the start of the input to open the command palette. Keep typing to
-fuzzy-filter by command name or keyword, use `Up`/`Down` to select, `Tab` to
-complete the highlighted command, and `Enter` to run it. `Esc` closes the
-palette. Pressing `Enter` on a bare `/` completes the selection instead of
-running it.
+`vale-tui` (built by `make tui`) is a thin client for `vale-daemon`: it
+discovers the daemon via `VALE_DAEMON_ADDR`/`VALE_DAEMON_TOKEN` or the token
+file in the state directory, renders whatever the daemon reports, and owns no
+agent state. Every launch starts a fresh conversation. See
+[docs/daemon2.md](docs/daemon2.md) for the full layout and API.
+
+Type `/` at the start of the input to open the fuzzy command palette. Keep
+typing to filter by name, keyword, or summary; use `Up`/`Down` to select,
+`Tab` to complete, and `Enter` to run it. `Esc` closes the palette. Pressing
+`Enter` on a bare `/` only completes the highlighted command.
 
 | Command | Action |
 | --- | --- |
-| `/new` | Clear the model context and the visible transcript. Mode, effort, and config are kept. Idle only. |
-| `/init` | Ask the model to inspect the project and create or update a root `AGENTS.md`. Runs as a build-mode turn even when the header is in plan mode. Idle only. |
-| `/help` | Show the command list, keybindings, and tips. Available during a turn. |
-
-`/init` is a model turn, not a local file write: it uses `read`, `write`, and
-`edit` to inspect the repository and produce an evidence-based `AGENTS.md`, and
-it does not make unrelated source changes. Vale does not load `AGENTS.md` into
-the context on startup.
+| `/new` | Start a fresh conversation |
+| `/resume [query]` | Continue a conversation (fuzzy search; `Tab` toggles cwd/all scope) |
+| `/doctor` | Show daemon, database, provider model/effort, and run counts |
+| `/schedules` | List scheduled jobs (read-only) |
+| `/facts` | List remembered facts (read-only) |
+| `/cancel` | Cancel the active run in this conversation |
+| `/help` | Show the command list and keybindings |
+| `/quit` | Exit the TUI (the daemon keeps running) |
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
 | `/` | open the fuzzy command palette when typed at the start of the input |
-| `@` | open the fuzzy file/skill mention palette; `Tab` completes the selection |
-| `!cmd` | run a shell command and add its output to context |
-| `!!cmd` | run a shell command without adding its output to context |
-| `Enter` | send the input or run the highlighted command; while a turn runs, queue normal text as steering |
-| `Shift+Enter` | insert a newline (`Alt+Enter` is also supported where the terminal reports it) |
-| `Tab` | toggle plan/build mode; complete the highlighted command while the palette is open |
-| `PgUp` / `PgDn` | scroll the transcript 10 lines |
-| Mouse wheel | scroll the transcript 3 lines |
-| `Esc` | clear the input and close the command palette |
-| `Ctrl+C` | clear the input; with an empty input, cancel the running turn or stop waiting for a shell command |
+| `Enter` | send the input or run the highlighted command; while a run streams, queue the text into it as steering; while it awaits approval, keep the draft |
+| `Shift+Enter` | insert a newline (`Alt+Enter` too, where reported); the composer grows to 8 rows |
+| `Tab` | complete the highlighted palette entry; toggle `/resume` scope while picking |
+| `PgUp` / `PgDn` | scroll the transcript 10 lines (page the palette while it is open) |
+| Mouse wheel | scroll the transcript 3 lines; move the palette selection while open |
+| Click a tool row | expand/collapse its output |
+| `Esc` | close the palette, return to chat, or clear the draft |
+| `y` / `n` | approve/reject a pending tool call (empty input only) |
+| `Ctrl+C` | clear the draft; with an empty draft, cancel the active run |
 | `Ctrl+D` | quit, but only when the input is empty |
-| `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows |
+| `←` `→` `↑` `↓` `Home` `End` | move the cursor, including across wrapped rows (`↑`/`↓` scroll on a single-row draft) |
 
-Mouse tracking is enabled so the wheel scrolls the transcript. Terminals route
-click-drag selection to vale while tracking is on; hold `Shift` while dragging
-to select text natively (the exact modifier is terminal-dependent).
+Mouse tracking is enabled so the wheel scrolls the transcript and tool rows
+toggle on click. Terminals route click-drag selection to vale while tracking
+is on; hold `Shift` while dragging to select text natively (the exact
+modifier is terminal-dependent).
 
 ## Documentation
 
@@ -166,10 +171,10 @@ to select text natively (the exact modifier is terminal-dependent).
 
 ## Safety
 
-Build mode executes shell commands as soon as the model asks for them. Run vale
-in a directory you are willing to change, and use plan mode when you want
-inspection without side effects. Plan mode's `bash` has no shell and runs only
-an allowlist of read-only commands; it is a guardrail, not a sandbox.
+The daemon gates `write` and `bash` tool calls behind per-call approval
+(`y`/`n` in the TUI); unanswered approvals expire after 24h. The daemon API
+requires a bearer token even on loopback — never expose it unauthenticated
+off-host.
 
 ## Development
 

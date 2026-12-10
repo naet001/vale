@@ -26,14 +26,14 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
 - `make test` runs the explicit package list (`./logging ./config ./turn
   ./provider ./tools ./render ./skills ./daemon/store ./daemon/scheduler
   ./daemon/agent ./daemon/queue ./daemon/api ./tui/client ./tui/state
-  ./tui/palette`). The
+  ./tui/palette ./tui/composer`). The
   list is explicit because `v test .` recurses into `bobatea/` and some of its
   tests do not compile.
 - Why `tui/` main-package code stays bobatea-only at the top level: V 0.5.2's
   test runner rejects a subpackage test that imports bobatea (its nested
   `lib/term/ui` module causes a duplicate `C.termios` declaration). All testable
   logic lives in bobatea-free subpackages (`tui/client`, `tui/state`,
-  `tui/palette`); `render/`
+  `tui/palette`, `tui/composer`); `render/`
   likewise has no bobatea dependency. `tui/` itself carries no tests.
 - Tests compile each `*_test.v` separately, so the first run is slow. No network
   or API key is needed (the live long-poll test in `tui/client` is env-gated).
@@ -58,6 +58,7 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
   primitives; `render/` markdown-to-styled-runs; `tui/client/` daemon HTTP
   client + discovery; `tui/state/` pure event reducer; `tui/palette/` fuzzy
   matching engine for the slash-command palette and `/resume` search;
+  `tui/composer/` pure multi-line composer layout (wrapped rows, cursor);
   `skills/` skill registry
   still used by the `tools/` `read_skill` path (not exposed by the daemon agent
   in v1). Frontends must not grow their own agent runtime; the daemon works
@@ -69,8 +70,9 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
   `tools`, `turn`, `config`; `daemon/queue` imports `daemon/agent`,
   `daemon/store`; `daemon/api` imports `daemon/agent`, `daemon/scheduler`,
   `daemon/store`; `tui/client` is a leaf; `tui/state` imports `tui/client`;
-  `tui/palette` imports `tui/client`; `tui` (main) imports `bobatea`,
-  `tui/client`, `tui/palette`, `tui/state`, `render`. Do not
+  `tui/palette` imports `tui/client`; `tui/composer` imports `render`;
+  `tui` (main) imports `bobatea`, `tui/client`, `tui/composer`, `tui/palette`,
+  `tui/state`, `render`. Do not
   introduce a cycle: V has no circular imports.
 - The daemon never blocks on frontends: workers poll SQLite claims, the tick
   thread fires schedules/expires approvals, the API serves long-poll events
@@ -86,6 +88,14 @@ store and the optional diagnostic log. Canonical docs: `docs/daemon2.md`.
   `approval_timeout` (default 24h) and are dropped. The inline TUI banner is
   derived state (`pending_approval_for(active)`), reconstructed at startup via
   `seed_runs`, so it survives restarts.
+- Steering: a frontend may `POST /v1/runs/:id/steer` while a run is
+  `running` (409 otherwise). The agent registers a `turn.SteerQueue` per
+  executing run, drains it into history (user message + `steer` event)
+  before each model request and once more before finishing a no-tool-call
+  step, and drains+unregisters when parking for approval. The daemon also
+  records `thinking` before each model request and `tool_start`
+  (`name: args`) before each undecided tool call executes/parks; reasoning
+  text is still never persisted (see below).
 - Cron policy: expressions live in SQLite; next fire is always computed from
   *now* — missed runs are **skipped**, never made up. Schedules created by the
   agent tool store `next_fire=0` and the tick resolves them; invalid cron is
